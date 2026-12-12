@@ -1,0 +1,44 @@
+{
+  "projeto": "disserogateway",
+  "futuro": "lexoperandi.com.br",
+  "suporte": "suporte@lexoperandi.com.br",
+  "atual": "bfldevlabs.studio",
+  "testesDeRejeicao": [],
+  "contatos": [
+    "SECURITY.md",
+    "LICENSE"
+  ],
+  "produtos": {
+    "dissero": "dissero",
+    "fons": "fons",
+    "zetema": "zetema"
+  },
+  "limites": {
+    "README.md|dissero.bfldevlabs.studio": 2,
+    "plugins/dissero/.mcp.json|dissero.bfldevlabs.studio": 1,
+    "plugins/dissero/.mcp.json|fons.bfldevlabs.studio": 1,
+    "plugins/dissero/.mcp.json|zetema.bfldevlabs.studio": 1,
+    "plugins/dissero/README.md|dissero.bfldevlabs.studio": 1,
+    "plugins/dissero/hooks/aviso_versao.py|dissero.bfldevlabs.studio": 1,
+    "plugins/dissero/hooks/gate_licenca.py|dissero.bfldevlabs.studio": 1,
+    "plugins/dissero/hooks/gate_sigilo.py|dissero.bfldevlabs.studio": 2,
+    "plugins/dissero/skills/dissero-ativar/SKILL.md|dissero.bfldevlabs.studio": 1,
+    "plugins/dissero/skills/dissero-ativar/scripts/ativar_canal.ps1|dissero.bfldevlabs.studio": 1,
+    "plugins/dissero/skills/dissero-ativar/scripts/ativar_canal.py|dissero.bfldevlabs.studio": 1,
+    "plugins/dissero/skills/dissero-atualizar/SKILL.md|dissero.bfldevlabs.studio": 1,
+    "plugins/dissero/skills/dissero-caso-complexo/SKILL.md|dissero.bfldevlabs.studio": 1,
+    "plugins/dissero/skills/dissero-caso-complexo/scripts/perfil_advogado.py|dissero.bfldevlabs.studio": 1,
+    "plugins/dissero/skills/dissero-ingestao/SKILL.md|dissero.bfldevlabs.studio": 1,
+    "plugins/dissero/skills/dissero-juntada/SKILL.md|dissero.bfldevlabs.studio": 1,
+    "plugins/dissero/skills/dissero-orquestrador/SKILL.md|dissero.bfldevlabs.studio": 1,
+    "plugins/dissero/skills/dissero-orquestrador/scripts/perfil_advogado.py|dissero.bfldevlabs.studio": 1,
+    "plugins/dissero/skills/dissero-pesquisa-juridica/SKILL.md|dissero.bfldevlabs.studio": 1,
+    "plugins/dissero/skills/dissero-pesquisa-juridica/scripts/perfil_advogado.py|dissero.bfldevlabs.studio": 1,
+    "plugins/dissero/skills/dissero-peticao/SKILL.md|dissero.bfldevlabs.studio": 1,
+    "plugins/dissero/skills/dissero-peticao/scripts/perfil_advogado.py|dissero.bfldevlabs.studio": 1,
+    "plugins/dissero/skills/dissero-primeiro-uso/SKILL.md|dissero.bfldevlabs.studio": 1,
+    "plugins/dissero/skills/dissero-primeiro-uso/scripts/perfil_advogado.py|dissero.bfldevlabs.studio": 1,
+    "plugins/dissero/skills/dissero-visual-law/SKILL.md|dissero.bfldevlabs.studio": 1,
+    "plugins/dissero/skills/dissero-visual-law/scripts/perfil_advogado.py|dissero.bfldevlabs.studio": 1
+  }
+}
