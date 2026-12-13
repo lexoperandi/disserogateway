@@ -4522,7 +4522,8 @@ _LER_REGISTRO_PRAZO_S = 1.5
 
 
 _FERRAMENTAS_CONECTOR = frozenset((
-    "ativar_maquina", "baixar_atualizacao", "clone_do_advogado", "estado_do_primeiro_uso", "liberar_versao",
+    "ativar_maquina", "baixar_atualizacao", "clone_do_advogado", "escritorio_de_trabalho", "estado_do_primeiro_uso",
+    "liberar_versao",
     "perfil_do_advogado", "preparar_envio_timbrado", "registrar_clone", "registrar_perfil", "registrar_recusa",
     "versao_do_plugin", "guardar_julgados_conferidos", "julgados_conferidos", "carregar_recurso",
     "preparar_conferencia", "recibo_da_conferencia", "situacao_dos_julgados"))
