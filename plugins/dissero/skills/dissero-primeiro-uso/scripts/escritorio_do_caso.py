@@ -34,6 +34,7 @@
 import argparse
 import datetime
 import json
+import re
 import os
 import sys
 
@@ -214,6 +215,23 @@ def texto_da_pergunta(perfil, modulo=None):
     return "\n".join(linhas)
 
 
+def confirmar_sugestao(perfil, eid, banca, session_id=None, modulo=None):
+    """A preferência é só uma proposta. Nunca escolhe nem altera um caso."""
+    pa = _modulo_perfil(modulo)
+    if eid not in _ids(pa, perfil):
+        raise pa.PerfilError("O escritório selecionado não está neste perfil. Atualize os dados antes de redigir.")
+    raiz = raiz_do_caso(session_id=session_id)
+    atual = ler_registro(raiz)
+    nome = _nome_curto(pa, perfil, eid) or perfil.get("advogado", {}).get("banca") or "principal"
+    if atual and _registro_vale(atual, raiz):
+        if atual.get("banca") and atual["banca"] != banca:
+            return "Este caso está vinculado a outra banca. Quer voltar à banca do caso ou confirmar a mudança?"
+        if atual.get("escritorio") != eid:
+            anterior = atual.get("nome_curto") or "anterior"
+            return f"O caso usa «{anterior}» e o Minha Banca indica «{nome}». Qual escritório devo usar?"
+    return f"Confirma o escritório «{nome}» para esta peça?"
+
+
 def _gravar(raiz, dados):
     destino = os.path.join(raiz, ARQUIVO)
     tmp = destino + ".novo"
@@ -245,6 +263,7 @@ def main(argv=None):
     ap.add_argument("acao", choices=("precisa", "pergunta", "registrar", "trocar"))
     ap.add_argument("id", nargs="?")
     ap.add_argument("--session-id")
+    ap.add_argument("--banca", help="identificador da licença confirmado no Minha Banca")
     ap.add_argument("--confirmado", action="store_true")
     ap.add_argument("--escopo")
     args = ap.parse_args(argv)
@@ -272,7 +291,15 @@ def main(argv=None):
     if not perfil:
         return _recusa("PERFIL DO ADVOGADO NÃO RESOLVIDO — confira com perfil_advogado.py --status.")
 
+    if args.banca is not None and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,40}", args.banca):
+        return _recusa("Banca inválida. Consulte novamente o Minha Banca.")
     if args.acao == "pergunta":
+        if args.id:
+            try:
+                print(confirmar_sugestao(perfil, args.id, args.banca, args.session_id, pa))
+            except pa.PerfilError as e:
+                return _recusa(str(e))
+            return 0
         print(texto_da_pergunta(perfil, pa))
         mapa = ", ".join(f"{chr(ord('a') + i)}={e.get('id')}"
                          for i, e in enumerate(pa.escritorios(perfil)))
@@ -295,14 +322,21 @@ def main(argv=None):
     if atual and not _registro_vale(atual, raiz):
         atual = None
 
+    anterior = (atual or {}).get("banca")
+    muda_banca = bool(anterior and args.banca and anterior != args.banca)
     if args.acao == "registrar":
+        if muda_banca:
+            return _recusa("BANCA DIFERENTE DA DO CASO — confirme a troca antes de usar trocar.")
         if atual and atual.get("escritorio") != args.id:
             return _recusa(
                 f"ESCRITÓRIO JÁ ESCOLHIDO — este caso é do escritório «{atual.get('nome_curto') or atual.get('escritorio')}». "
                 f"Para trocar, com o sim do advogado: escritorio_do_caso.py trocar {args.id} "
                 f"--confirmado --escopo <palavras dele>. {FRASE_MARCADOR}")
-        if not atual:
-            _gravar(raiz, _registro(pa, perfil, raiz, args.id))
+        if not atual or (args.banca and not anterior):
+            novo = atual or _registro(pa, perfil, raiz, args.id)
+            if args.banca:
+                novo["banca"] = args.banca
+            _gravar(raiz, novo)
         print(f"escritório do caso: {_nome_curto(pa, perfil, args.id)}")
         return 0
 
@@ -316,12 +350,15 @@ def main(argv=None):
         return _recusa("NADA A TROCAR — o caso não tem escritório escolhido; use "
                        f"escritorio_do_caso.py registrar {args.id}.")
     de = atual.get("nome_curto") or atual.get("escritorio")
-    if atual.get("escritorio") == args.id:
+    if atual.get("escritorio") == args.id and not muda_banca:
         print(f"o caso já é do escritório {de}: não há o que trocar. Nada foi gravado.")
         return 0
     novo = _registro(pa, perfil, raiz, args.id)
+    if args.banca or anterior:
+        novo["banca"] = args.banca or anterior
     trocas = atual.get("trocas") if isinstance(atual.get("trocas"), list) else []
-    novo["trocas"] = trocas + [{"de": atual.get("escritorio"), "para": args.id,
+    historico = {"banca_anterior": anterior, "banca_nova": args.banca} if muda_banca else {}
+    novo["trocas"] = trocas + [{**historico, "de": atual.get("escritorio"), "para": args.id,
                                 "escopo": escopo, "em": novo["em"]}]
     _gravar(raiz, novo)
     print(f"escritório do caso trocado de {de} para {_nome_curto(pa, perfil, args.id)}")
