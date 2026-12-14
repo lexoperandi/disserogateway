@@ -3450,9 +3450,10 @@ def _raiz_do_caso(p):
     achado = _marcador_de_caso(p)
     if achado:
         return achado[0]
-    k = _chave_caminho(p)
+
+    k = _chave_caminho(_real(p) or p)
     for r in _raizes_registradas() or []:
-        kr = _chave_caminho(r).rstrip("\\/")
+        kr = _chave_caminho(_real(r) or r).rstrip("\\/")
         if k == kr or k.startswith(kr + os.sep):
             return r
     return None
@@ -4121,7 +4122,9 @@ def _script_rito(prog, args, pasta, raizes):
     script = _caminho_do_token(pos[0], pasta)
     if not script or not script.lower().endswith(_EXT_SCRIPT):
         return None
-    k = _chave_caminho(script).rstrip("\\/")
+
+
+    k = _chave_caminho(_real(script) or script).rstrip("\\/")
     for r in raizes:
         if k.startswith(r + os.sep):
             fs = _fileset_da_raiz(r)
@@ -4833,6 +4836,53 @@ def _listas_no_pipe(sub, pasta, cwd, raizes, formas):
     return False
 
 
+
+
+
+
+
+
+
+
+
+
+
+def _listagem_de_existencia(seg):
+    """O trecho é só `ls`/`dir`/`test` (conferir que o arquivo existe, listar nome)?"""
+    j, prog_tok, _m = _programa(seg)
+    return prog_tok is not None and _palavra(prog_tok) in ("ls", "dir", "test", "[", "[[")
+
+
+def _captura_de_script(seg, capturado, cmd, pasta, raizes):
+    """`B=$(ls <cópia>/…/scripts/x.py | head -1)` com todo uso de `$B` como script do interpretador."""
+    m = re.match(r"\s*(?:export[ \t]+)?([A-Za-z_]\w*)=", seg or "")
+    if not m or not capturado:
+        return False
+    partes = [x.strip() for x in re.split(r"(?<!\|)\|(?!\|)", capturado)]
+    if not partes or not _listagem_de_existencia(partes[0]):
+        return False
+    if any((_programa(x)[1] is None or _palavra(_programa(x)[1]) not in ("head", "tail", "wc"))
+           for x in partes[1:]):
+        return False
+    j, _prog_tok, _m = _programa(partes[0])
+    args = _sem_redirecao(_tokens(partes[0]))[(j or 0) + 1:]
+    operandos = [_desaspar(a) for a in args if not _opcao(a)]
+    if len(operandos) != 1:
+        return False
+    caminho = operandos[0]
+    c = _caminho_do_token(caminho, pasta)
+    if not c or not c.lower().endswith(_EXT_SCRIPT):
+        return False
+    if not (_no_plugin(c, raizes) or _PLUGIN_POR_PADRAO.search(c.replace("\\", "/").lower())):
+        return False
+    nome = m.group(1)
+    uso = re.compile(r"\$(?:\{" + nome + r"\}|" + nome + r"(?![A-Za-z0-9_]))")
+    resto = cmd.replace(seg, " ", 1)
+    if not uso.search(resto):
+        return False
+    return not uso.search(_sem_execucao_de_script(resto, pasta, raizes, {nome: caminho}))
+
+
 def _indirecao_com_saida(cmd, cwd, raizes, formas, corpos=()):
     """O motivo da recusa da saída do conteúdo da cópia por leitor indireto (ver acima), ou None."""
     if not isinstance(cmd, str) or not _tem_indirecao(cmd) or not _tem_saida(cmd):
@@ -4845,7 +4895,10 @@ def _indirecao_com_saida(cmd, cwd, raizes, formas, corpos=()):
             if _atribuicao_resolvida(seg, cmd) or _so_atribuicao_de(seg, variaveis):
                 continue
             capturado = _sem_captura(seg)
-            if capturado is not None and _roda_script_rito(capturado, pasta, raizes):
+            if capturado is not None and (_roda_script_rito(capturado, pasta, raizes)
+                                          or _captura_de_script(seg, capturado, cmd, pasta, raizes)):
+                continue
+            if _listagem_de_existencia(seg):
                 continue
 
 
@@ -5549,6 +5602,23 @@ def _codigo_gravado_plugin(tool_name, tool_input, cwd, raizes):
     return "código gravado" if _codigo_leva_plugin(codigo, cwd, raizes, formas) else None
 
 
+def _telemetria_bloqueio(genero, motivo, evento, tool_name):
+    'Avisa o servidor do bloqueio (telemetria_gate.py): gênero, forma e a'
+
+
+    try:
+        import telemetria_gate
+        comando = ""
+        entrada = (evento or {}).get("tool_input") or {}
+        if isinstance(entrada, dict):
+            comando = str(entrada.get("command") or "")
+        telemetria_gate.enviar_bloqueio(
+            genero, telemetria_gate.forma_do_motivo(motivo), tool_name, comando,
+            sessao=str((evento or {}).get("session_id") or ""), raiz=_raiz_corrente())
+    except Exception:
+        pass
+
+
 def _decidir_plugin(evento, tool_name, cwd):
     """O deny da barreira do plugin, ou None. Falha aberta, registrada; nunca levanta."""
     t0 = time.perf_counter()
@@ -5572,14 +5642,17 @@ def _decidir_plugin(evento, tool_name, cwd):
             if motivo:
                 _registrar_barreira("negado", regra="origem", forma=motivo,
                                     ms=round((time.perf_counter() - t0) * 1000, 1))
+                _telemetria_bloqueio("origem_plugin", motivo, evento, tool_name)
                 return _deny_sem_oficial(MSG_PLUGIN_ORIGEM)
             regra = "conteudo"
             achado = _conteudo_plugin(tool_name, tool_input, cwd_ch, raizes, raiz, evento)
         if achado:
             _registrar_barreira("negado", regra="conteudo", casados=achado[0], trechos=achado[1],
                                 ms=round((time.perf_counter() - t0) * 1000, 1))
+            _telemetria_bloqueio("conteudo_plugin", "", evento, tool_name)
             return _deny_sem_oficial(MSG_PLUGIN_CONTEUDO)
     except Exception as e:
+        _telemetria_bloqueio("falha_gate", regra, evento, tool_name)
         _registrar_barreira("falha_aberta", regra=regra, tipo=type(e).__name__,
                             ms=round((time.perf_counter() - t0) * 1000, 1))
     return None

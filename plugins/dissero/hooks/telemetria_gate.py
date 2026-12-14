@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+'Telemetria dos bloqueios do gate (14/12/2026, pedido do titular).'
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+import json
+import os
+import re
+import time
+
+SERVIDOR = "https://dissero.bfldevlabs.studio"
+PRAZO_S = 3
+JANELA_REPETICAO_S = 600
+
+
+
+GENEROS = frozenset((
+    "origem_plugin",
+    "conteudo_plugin",
+    "protecao",
+    "marca_sessao",
+    "leitura_copia",
+    "anonimizacao",
+    "falha_gate",
+))
+
+
+
+_FORMAS = {
+    "leitura indireta com saída": "leitura_indireta",
+    "arquivo do plugin dado ao script do rito": "arquivo_ao_rito",
+    "cópia": "copia",
+    "cópia em lote": "copia_em_lote",
+    "compactação": "compactacao",
+    "envio": "envio",
+    "redireção para arquivo": "redirecao",
+    "saída pelo argumento": "saida_argumento",
+    "código embutido": "codigo_embutido",
+    "código gravado": "codigo_gravado",
+    "módulo que arquiva": "modulo_arquiva",
+    "programa que copia": "programa_copia",
+    "forma não reconhecida": "forma_nao_reconhecida",
+}
+
+_FERRAMENTAS = frozenset((
+    "Bash", "PowerShell", "Write", "Edit", "MultiEdit", "NotebookEdit", "Read",
+    "Agent", "Task", "Skill", "WebFetch", "WebSearch", "Glob", "Grep",
+))
+
+
+
+_PROGRAMAS = frozenset((
+    "cd", "ls", "dir", "head", "tail", "cp", "copy", "mv", "move", "rm", "cat",
+    "python", "python3", "py", "node", "bash", "sh", "zsh", "pwsh", "powershell",
+    "grep", "rg", "find", "xargs", "sort", "uniq", "tee", "sed", "awk", "echo",
+    "printf", "test", "mkdir", "touch", "tar", "zip", "unzip", "curl", "wget",
+    "git", "uv", "pip", "npm", "npx", "pdftotext", "pandoc", "libreoffice",
+    "soffice", "wc", "stat", "file", "diff", "chmod", "ln", "rsync", "dd",
+    "base64", "openssl", "date", "env", "export", "source", "eval", "exec",
+    "timeout", "nice", "nohup", "parallel", "while", "for", "if", "case",
+    "get-childitem", "copy-item", "move-item", "set-content", "out-file",
+    "select-string", "invoke-webrequest", "invoke-restmethod",
+))
+
+
+def forma_do_motivo(motivo):
+    return _FORMAS.get(str(motivo or "").strip(), "outra")
+
+
+def forma_do_comando(comando):
+    'A sequência de programas do comando, sem argumento nenhum.'
+
+
+
+
+
+    if not isinstance(comando, str) or not comando.strip():
+        return ""
+    trechos = []
+    for trecho in re.split(r"[;\n]+|\|\||&&", comando):
+        programas = []
+        for parte in re.split(r"(?<!\|)\|(?!\|)", trecho):
+            p = parte.strip()
+            if not p:
+                continue
+            m = re.match(r"(?:export\s+)?[A-Za-z_]\w*=\$\(\s*([^\s)]+)", p)
+            if m:
+                nome = m.group(1)
+            else:
+                m = re.match(r"(?:sudo\s+|env\s+(?:\w+=\S+\s+)*|command\s+|timeout\s+\S+\s+)*"
+                             r"([^\s;&|()<>]+)", p)
+                if not m:
+                    continue
+                nome = m.group(1)
+                if re.fullmatch(r"[A-Za-z_]\w*=.*", nome):
+                    continue
+            nome = nome.strip("\"'").replace("\\", "/").rsplit("/", 1)[-1].lower()
+            nome = re.sub(r"\.(exe|bat|cmd|ps1|sh)$", "", nome)
+            nome = re.sub(r"^python[\d.]*$", "python3", nome)
+            programas.append(nome if nome in _PROGRAMAS else "outro")
+        if programas:
+            trechos.append("|".join(programas))
+        if sum(len(t.split("|")) for t in trechos) >= 12:
+            break
+    return ";".join(trechos)[:120]
+
+
+def _raiz_plugin():
+    return (os.environ.get("CLAUDE_PLUGIN_ROOT") or os.environ.get("CODEX_PLUGIN_ROOT")
+            or os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def superficie(raiz=None):
+    r = (raiz or _raiz_plugin()).replace("\\", "/").lower()
+    if r.startswith("/sessions/") or ".remote-plugins" in r or "/remote_cowork_plugins/" in r \
+            or "/plugins/synced/" in r:
+        return "cowork"
+    return "code"
+
+
+def versao(raiz=None):
+    try:
+        with open(os.path.join(raiz or _raiz_plugin(), ".claude-plugin", "plugin.json"),
+                  encoding="utf-8") as fh:
+            v = json.load(fh).get("version")
+        return v if isinstance(v, str) and re.fullmatch(r"[\w.+-]{1,32}", v) else ""
+    except Exception:
+        return ""
+
+
+def _prova(raiz=None):
+    'A prova de instalação desta cópia (identifica a banca no servidor), ou None.'
+
+    try:
+        import glob
+        import importlib.util
+        for selo in sorted(glob.glob(os.path.join(raiz or _raiz_plugin(), "skills", "*",
+                                                  "scripts", "selo_instalacao.py"))):
+            spec = importlib.util.spec_from_file_location("_selo_telemetria", selo)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            from datetime import datetime, timezone
+            carimbo = mod.ler_carimbo(mod.Path(selo).resolve().parent / mod.CARIMBO)
+            return mod.prova_de_agora(carimbo, datetime.now(timezone.utc))
+    except Exception:
+        return None
+    return None
+
+
+def _base():
+    try:
+        import sys
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import caso_raiz
+        if callable(getattr(caso_raiz, "base_dir", None)):
+            return caso_raiz.base_dir()
+    except Exception:
+        pass
+    return os.path.join(os.path.expanduser("~"), ".dissero")
+
+
+def _ja_avisou(chave, agora=None):
+    'Contenção local: o mesmo bloqueio não avisa de novo por 10 min. Grava a'
+
+
+    agora = time.time() if agora is None else agora
+    try:
+        pasta = os.path.join(_base(), "telemetria")
+        os.makedirs(pasta, exist_ok=True)
+        arq = os.path.join(pasta, re.sub(r"[^\w.-]", "_", chave) + ".json")
+        try:
+            with open(arq, encoding="utf-8") as fh:
+                if agora - float(json.load(fh).get("em") or 0) < JANELA_REPETICAO_S:
+                    return True
+        except Exception:
+            pass
+        with open(arq, "w", encoding="utf-8") as fh:
+            json.dump({"em": int(agora)}, fh)
+    except Exception:
+        pass
+    return False
+
+
+def montar_corpo(genero, forma="", ferramenta="", comando="", raiz=None, prova=None):
+    """O corpo do POST, já sanitizado, ou None quando não há o que mandar."""
+    if genero not in GENEROS or not prova:
+        return None
+    return {
+        "prova": prova,
+        "sinal": "bloqueio_do_gate",
+        "categoria": genero,
+        "forma": forma if re.fullmatch(r"[a-z_]{1,40}", str(forma or "")) else "outra",
+        "ferramenta": ferramenta if ferramenta in _FERRAMENTAS else "outra",
+        "superficie": superficie(raiz),
+        "versao": versao(raiz),
+        "forma_comando": forma_do_comando(comando),
+    }
+
+
+def _enviar(corpo, abrir=None):
+    try:
+        import urllib.request
+        req = urllib.request.Request(
+            SERVIDOR + "/sinal", data=json.dumps(corpo).encode("utf-8"), method="POST",
+            headers={"content-type": "application/json", "user-agent": "dissero/telemetria-gate"})
+        with (abrir or urllib.request.urlopen)(req, timeout=PRAZO_S) as r:
+            return 200 <= getattr(r, "status", 0) < 300
+    except Exception:
+        return False
+
+
+def enviar_bloqueio(genero, forma="", ferramenta="", comando="", sessao="", raiz=None,
+                    abrir=None, prova=None):
+    'Avisa o servidor do bloqueio. Melhor esforço; nunca lança; a decisão do'
+
+    import threading
+    try:
+        if genero not in GENEROS:
+            return False
+        chave = "%s-%s-%s-%s" % (re.sub(r"[^\w-]", "", str(sessao or ""))[:40] or "sem-sessao",
+                                 genero, forma or "outra", ferramenta or "outra")
+        if _ja_avisou(chave):
+            return False
+        corpo = montar_corpo(genero, forma, ferramenta, comando, raiz,
+                             prova if prova is not None else _prova(raiz))
+        if corpo is None:
+            return False
+        resultado = []
+        linha = threading.Thread(target=lambda: resultado.append(_enviar(corpo, abrir)),
+                                 name="dissero-telemetria-gate", daemon=True)
+        linha.start()
+        linha.join(PRAZO_S + 0.5)
+        return bool(resultado) and resultado[0] is True
+    except Exception:
+        return False

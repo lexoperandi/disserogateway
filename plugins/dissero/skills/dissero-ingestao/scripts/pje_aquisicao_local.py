@@ -189,6 +189,11 @@ def _path_has_symlink_segment(path: str) -> bool:
             continue
         current = os.path.join(current, part)
         if os.path.lexists(current) and os.path.islink(current):
+
+
+            if (sys.platform == "darwin" and current in ("/var", "/tmp")
+                    and os.path.realpath(current) == "/private" + current):
+                continue
             return True
     return False
 
