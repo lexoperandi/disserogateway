@@ -16,7 +16,10 @@ _SO_INDICE=""
 for _f in "$_B"/*.json; do break; done
 if [ ! -e "$_f" ]; then
   _IN=""
-  IFS= read -r -N 8192 _IN || :
+  # Bash 3.2 (macOS): -n sozinho para na primeira quebra de linha. O delimitador NUL
+  # de -d '' nunca ocorre em JSON válido. O retorno distingue limite de EOF mesmo em UTF-8.
+  _CHEIO=""
+  IFS= LC_ALL=C read -r -d '' -n 8192 _IN && _CHEIO=1
   _LIDO=1
   # Só a entrada da ferramenta conta: a pasta de trabalho e a transcrição, que vêm antes, podem ter
   # qualquer nome («Sigilo», «settings»). Expansão do próprio bash, sem processo.
@@ -52,7 +55,7 @@ if [ ! -e "$_f" ]; then
   esac
   # Comando que não coube nos 8 KB lidos: o alvo pode estar depois do enchimento, e o Python confere a
   # entrada inteira. Ferramenta de arquivo traz o caminho antes do conteúdo e fica no caminho rápido.
-  if [ "${#_IN}" -ge 8192 ]; then
+  if [ -n "$_CHEIO" ]; then
     case "$_IN" in
       *'"tool_name":"Write"'*|*'"tool_name": "Write"'*|*'"tool_name":"Edit"'*|*'"tool_name": "Edit"'*|*'"tool_name":"MultiEdit"'*|*'"tool_name": "MultiEdit"'*|*'"tool_name":"Read"'*|*'"tool_name": "Read"'*|*'"tool_name":"NotebookEdit"'*|*'"tool_name": "NotebookEdit"'*)
         # 3.6.0 (revisão adversarial da etapa 1): a ordem dos campos do evento não foi medida, e o agent_type de um

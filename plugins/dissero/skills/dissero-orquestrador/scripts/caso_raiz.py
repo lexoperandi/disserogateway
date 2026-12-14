@@ -407,7 +407,9 @@ def registrar(raiz, session_id=None, ts=None, criar=True):
 
     if not _s(raiz):
         raise ValueError("raiz do caso vazia")
-    raiz = os.path.abspath(raiz.strip())
+
+
+    raiz = os.path.realpath(raiz.strip())
     if criar:
         try:
             os.makedirs(raiz, exist_ok=True)

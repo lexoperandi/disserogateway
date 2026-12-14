@@ -55,6 +55,7 @@
 "hooks/registro_falas.py",
 "hooks/registro_falas.sh",
 "hooks/shell_seguro.py",
+"hooks/telemetria_gate.py",
 "hooks/varredura_documento.py",
 "references/governanca.md",
 "skills/dissero-ativar/SKILL.md",

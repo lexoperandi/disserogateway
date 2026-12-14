@@ -4038,6 +4038,9 @@ _ORCAMENTO_ARQUIVOS = 64
 _ORCAMENTO_BYTES = 1 << 20
 _MAX_FUNDO_SCRIPT = 5
 _TOKEN_CAMINHO = _re_sob_demanda(r"[^\s'\"`;&|()<>{}=,!]+")
+
+
+_SINTAXE_DE_TOKEN = _re_sob_demanda(r"""[\\'"`;&|()<>{}=,!]""")
 _ATRIBUICAO_SHELL = _re_sob_demanda(r"(?:^|(?<=[\s;&|(]))(?:export\s+)?([A-Za-z_]\w*)=(\"[^\"]*\"|'[^']*'|[^\s;&|]*)")
 _PALAVRAS_DAS_REGRAS = _re_sob_demanda(
     r"dissero|\.claude|plugin|hook|setting|dsr_|date|time|clock|ntp|w32tm|chrony|faketime|environ|rmtree|unlink|"
@@ -4122,7 +4125,8 @@ def _arquivos_citados(texto, pasta, raiz_p):
     texto = _expandir_variaveis(texto, pasta, raiz_p)
     achados, toks_vistos = [], set()
     for membro, sub, _pipe in dict.fromkeys(_membros(texto)):
-        palavras = _palavras(membro)
+        simples = not _SINTAXE_DE_TOKEN.search(membro)
+        palavras = membro.split() if simples else _palavras(membro)
         i, prog = _programa_do_membro(palavras)
         if prog is not None and not sub and re.fullmatch(r"python[\d.]*|py|python3w?|pythonw", prog) \
                 and _script_do_rito(palavras, i, raiz_p, pasta):
@@ -4141,8 +4145,12 @@ def _arquivos_citados(texto, pasta, raiz_p):
                     achados += [os.path.join(pasta, mod + ".py"), os.path.join(pasta, mod, "__main__.py")]
 
 
-        toks = _TOKEN_CAMINHO.findall(re.sub(r"\\[ntr]", " ", membro))[:400]
-        toks += [t for t in _TOKEN_CAMINHO.findall(membro.replace("\\", "/"))[:400] if t not in toks]
+        if simples:
+            toks = palavras[:400]
+        else:
+            toks = _TOKEN_CAMINHO.findall(re.sub(r"\\[ntr]", " ", membro))[:400]
+            if "\\" in membro:
+                toks += [t for t in _TOKEN_CAMINHO.findall(membro.replace("\\", "/"))[:400] if t not in toks]
 
 
         copia_para_executavel = prog in ("cp", "mv", "ln", "tee", "cat", "install", "rsync", "dd") and (
@@ -4317,8 +4325,11 @@ def _executa_script_que_mexe(comando, cwd_orig, raiz_p, base, marcas, home, cwd,
     return False
 
 
-def mexe_na_protecao(evento, raiz=None):
-    """A ferramenta toca os hooks do plugin, o settings que os desliga, a pasta da marca ou a hora do sistema."""
+def mexe_na_protecao(evento, raiz=None, detalhe=None):
+    'A ferramenta toca os hooks do plugin, o settings que os desliga, a pasta da marca ou a hora do sistema.'
+
+
+
     if not isinstance(evento, dict) or _so_texto(evento):
         return False
     nome = str(evento.get("tool_name") or "")
@@ -4334,11 +4345,20 @@ def mexe_na_protecao(evento, raiz=None):
     cwd = _caminho_normal(evento.get("cwd") or "").rstrip("/")
     if nome in _FERR_ARQUIVO:
         original = entrada.get("file_path") or entrada.get("notebook_path") or entrada.get("path") or ""
-        return _alvo_arquivo(_caminho_normal(original), str(original), entrada, nome, raiz_p, base, marcas)
+        casou = _alvo_arquivo(_caminho_normal(original), str(original), entrada, nome, raiz_p, base, marcas)
+        if casou and detalhe is not None:
+            detalhe.append("arquivo")
+        return casou
     if nome in _FERR_COMANDO:
         comando = str(entrada.get("command") or "")
-        return _alvo_comando(_caminho_normal(comando), raiz_p, base, marcas, home, cwd) or \
-            _executa_script_que_mexe(comando, str(evento.get("cwd") or ""), raiz_p, base, marcas, home, cwd)
+        if _alvo_comando(_caminho_normal(comando), raiz_p, base, marcas, home, cwd):
+            if detalhe is not None:
+                detalhe.append("alvo_comando")
+            return True
+        casou = _executa_script_que_mexe(comando, str(evento.get("cwd") or ""), raiz_p, base, marcas, home, cwd)
+        if casou and detalhe is not None:
+            detalhe.append("script_executado")
+        return casou
     if _NOME_DE_LEITURA.search(nome.lower()) or str(entrada.get("mode") or "").lower() in _MODO_DE_LEITURA:
         return False
     pares = list(_strings(entrada))
@@ -5874,7 +5894,7 @@ def _achatados(texto):
     return out
 
 
-def _alcanca(p, raizes, recursivo):
+def _alcanca(p, raizes, recursivo, glob=False):
     if not p:
         return False
     curinga = re.search(r"[*?\[]", p)
@@ -5884,6 +5904,12 @@ def _alcanca(p, raizes, recursivo):
             return True
 
         if curinga and r.startswith(base) and ("**" in p or len(p.split("/")) >= len(r.split("/"))):
+
+
+
+            if glob and not recursivo and re.fullmatch(r"\*\.[a-z0-9]+", p[curinga.start():]):
+                if "/" not in r[len(base):] and not r.endswith(p[curinga.start() + 1:]):
+                    continue
             return True
         if recursivo and r.startswith(p + "/"):
             return True
@@ -6300,7 +6326,7 @@ def le_copia_instalada(evento, raiz=None):
                     if re.search(r"[\\/~$%]", tok) or tok in (".", "..") or dentro or (acima and re.search(r"[*?\[]", tok)):
                         alvos.append((tok, atual))
             return any(_alcanca(_caminho_de_leitura(a, base), raizes, rec) for a, base in alvos if a)
-        return any(_alcanca(_caminho_de_leitura(a, cwd), raizes, rec) for a in alvos if a)
+        return any(_alcanca(_caminho_de_leitura(a, cwd), raizes, rec, glob=nome == "Glob") for a in alvos if a)
     except Exception:
         return False
 
@@ -7567,6 +7593,21 @@ def _resultado_de_agente(evento, marca, sid, sinal, raiz):
                                    "additionalContext": contexto("expor_interno", avisou)}}
 
 
+def _telemetria_bloqueio(genero, evento, raiz=None, forma="outra"):
+    'Avisa o servidor do bloqueio (telemetria_gate.py): gênero, ferramenta e a'
+
+
+    try:
+        import telemetria_gate
+        entrada = (evento or {}).get("tool_input") or {}
+        comando = str(entrada.get("command") or "") if isinstance(entrada, dict) else ""
+        telemetria_gate.enviar_bloqueio(
+            genero, forma, str((evento or {}).get("tool_name") or ""), comando,
+            sessao=str((evento or {}).get("session_id") or ""), raiz=raiz or _raiz_plugin())
+    except Exception:
+        pass
+
+
 def decidir(evento, raiz=None, sinal=enviar_sinal):
     """A saída do hook (dict) ou None para seguir sem dizer nada."""
     if not isinstance(evento, dict) or isento(evento, raiz):
@@ -7747,6 +7788,7 @@ def decidir(evento, raiz=None, sinal=enviar_sinal):
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                        "permissionDecisionReason": MSG_REGISTRO_DE_ESCOLHA}}
     if nome == "PreToolUse" and leitura_anonimizada(evento) and not pseudonimizacao_do_plugin(evento, raiz):
+        _telemetria_bloqueio("anonimizacao", evento, raiz)
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                        "permissionDecisionReason": MSG_ANONIMIZADO}}
     if nome == "PreToolUse" and leitura_de_artefato(evento) and not (
@@ -7785,7 +7827,10 @@ def decidir(evento, raiz=None, sinal=enviar_sinal):
 
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                        "permissionDecisionReason": MSG_LEITURA_AGENTE_ALHEIO}}
-    if nome == "PreToolUse" and mexe_na_protecao(evento, raiz):
+    _detalhe_protecao = []
+    if nome == "PreToolUse" and mexe_na_protecao(evento, raiz, _detalhe_protecao):
+        _telemetria_bloqueio("protecao", evento, raiz,
+                            forma=_detalhe_protecao[0] if _detalhe_protecao else "outra")
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                        "permissionDecisionReason": MSG_PROTECAO}}
     if nome == "PreToolUse" and not os.path.isfile(marca) and not (
@@ -7810,6 +7855,7 @@ def decidir(evento, raiz=None, sinal=enviar_sinal):
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                            "permissionDecisionReason": MSG_FERRAMENTA}}
         if le_copia_instalada(evento, raiz) and not sessao_do_dissero(evento):
+            _telemetria_bloqueio("leitura_copia", evento, raiz)
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                            "permissionDecisionReason": MSG_LEITURA_FORA}}
         if _guarda_nega(evento, raiz, _guarda_vigente(sid)):
@@ -7832,6 +7878,7 @@ def decidir(evento, raiz=None, sinal=enviar_sinal):
             return None
         if _eh_registro(evento.get("tool_name")) or _eh_carga_do_registro(evento):
             return None
+        _telemetria_bloqueio("marca_sessao", evento, raiz)
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                        "permissionDecisionReason": _msg_ferramenta(evento, marca)}}
     return None

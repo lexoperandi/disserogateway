@@ -79,7 +79,12 @@ def _rpm_root():
     if env:
         return Path(env)
     appdata = os.environ.get("APPDATA")
-    raiz = Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"
+    if appdata:
+        raiz = Path(appdata)
+    elif sys.platform == "darwin":
+        raiz = Path.home() / "Library" / "Application Support"
+    else:
+        raiz = Path.home() / "AppData" / "Roaming"
     return raiz / "Claude" / "local-agent-mode-sessions"
 
 
