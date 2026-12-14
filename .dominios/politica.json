@@ -39,6 +39,7 @@
     "plugins/dissero/skills/dissero-primeiro-uso/SKILL.md|dissero.bfldevlabs.studio": 1,
     "plugins/dissero/skills/dissero-primeiro-uso/scripts/perfil_advogado.py|dissero.bfldevlabs.studio": 1,
     "plugins/dissero/skills/dissero-visual-law/SKILL.md|dissero.bfldevlabs.studio": 1,
-    "plugins/dissero/skills/dissero-visual-law/scripts/perfil_advogado.py|dissero.bfldevlabs.studio": 1
+    "plugins/dissero/skills/dissero-visual-law/scripts/perfil_advogado.py|dissero.bfldevlabs.studio": 1,
+    "plugins/dissero/hooks/telemetria_gate.py|dissero.bfldevlabs.studio": 1
   }
 }
