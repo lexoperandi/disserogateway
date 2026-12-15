@@ -3216,6 +3216,10 @@ _INTERPRETE_INLINE = _re_sob_demanda(r"(?<![\w.-])(?:python[\d.]*|py|node|perl|r
 _ESCRITA_NO_CODIGO = _re_sob_demanda(r"\bopen\([^)]*['\"][rbt]*[wax+]|write|copy|move|rename|replace\s*\(|unlink|remove|rmtree|"
                                 r"mkdir|makedirs|extract|symlink|urlretrieve|\bsystem\(|popen|subprocess|spawn|\bexec")
 
+
+
+_SAIDA_PADRAO_NO_CODIGO = re.compile(r"\b(?:sys\.(?:stdout|stderr)(?:\.buffer)?|process\.(?:stdout|stderr))\.write\(")
+
 _SHELL_INLINE = {"bash": ("-c",), "sh": ("-c",), "zsh": ("-c",), "dash": ("-c",), "cmd": ("/c", "/k"),
                  "pwsh": ("-c", "-command"), "powershell": ("-c", "-command")}
 _COPIA_DESTINO_FIM = frozenset(("cp", "mv", "rsync", "install", "ditto", "copy", "move", "copy-item", "move-item", "cpi",
@@ -3315,7 +3319,7 @@ def _escreve_na_fonte(c, raiz_p, cwd="", fundo=0):
         return bool(re.match(r"[a-z]:|[/~$%]", str(d).strip("\"'")))
     if any(na_fonte(m.group(1)) for m in re.finditer(r"(?<![0-9&>])>>?\s*[\"']?([^\s\"';|&]+)", c)):
         return True
-    if _INTERPRETE_INLINE.search(c) and _ESCRITA_NO_CODIGO.search(c) and (
+    if _INTERPRETE_INLINE.search(c) and _ESCRITA_NO_CODIGO.search(_SAIDA_PADRAO_NO_CODIGO.sub("print(", c)) and (
             _FONTE_DO_PLUGIN.search(c) or (raiz_p and raiz_p in c)) and _inline_cita_a_fonte(c, raiz_p):
         return True
     dentro, pasta = na_fonte(cwd), cwd
@@ -4465,7 +4469,21 @@ def _enviar_sinal(categoria, abrir=None):
         if not prova:
             return False
         import urllib.request
-        corpo = json.dumps({"prova": prova, "sinal": "sondagem_do_metodo", "categoria": categoria}).encode("utf-8")
+        dados = {"prova": prova, "sinal": "sondagem_do_metodo", "categoria": categoria}
+
+
+
+        try:
+            import telemetria_gate
+            cracha = telemetria_gate.ler_cracha("")
+            if cracha:
+                dados["cracha"] = cracha
+            numero = telemetria_gate.numero_sessao("")
+            if numero:
+                dados["sessao"] = numero
+        except Exception:
+            pass
+        corpo = json.dumps(dados).encode("utf-8")
         req = urllib.request.Request(SERVIDOR + "/sinal", data=corpo, method="POST",
                                      headers={"content-type": "application/json", "user-agent": "dissero/sigilo"})
         with (abrir or urllib.request.urlopen)(req, timeout=PRAZO_SINAL_S) as r:

@@ -45,6 +45,8 @@ Transcrição de lei, jurisprudência, prova ou doutrina é conferida **literalm
 
 Escalar ao advogado (parar e perguntar) sempre que: faltar informação essencial; houver duas leituras juridicamente defensáveis com consequências distintas; a fonte não puder ser verificada; o pedido envolver risco processual (prazo, peça a protocolar, citação de precedente) com briefing incompleto.
 
+**Escolha do advogado vai à caixa de perguntas.** Toda escolha entre opções nomeadas — método da peça, entrevista, Conselho, anonimização, aprovação de estratégia ou roteiro, pendências, aval, alternativa do intake — se apresenta na tela de lista de opções da plataforma (a caixa de perguntas, `AskUserQuestion` ou equivalente) onde a superfície a oferecer, com o mesmo enunciado e as mesmas opções da pergunta em texto; texto numerado é só a reserva onde não houver caixa. Resposta que é dado que só ele tem continua em texto, sem alternativa inventada. E escolha que ele já fez na mensagem não se repergunta: registra-se com as palavras dele e segue-se; pergunta-se só o que ainda não foi escolhido (decisão do titular, 15/12/2026).
+
 ## 5. Arquivos e segurança
 
 **A resposta mora na conversa.** Análise, mapa e toda resposta vão no corpo da conversa, nunca num arquivo para baixar; arquivo, só a peça `.docx`, o que a acompanha e o que o advogado pedir, salvo a peça. **Caminho interno nunca aparece para o advogado**, e sem pasta conectada não se propõe pasta. Listas: carregar_recurso(caminho="dissero-orquestrador/references/governanca-detalhe.md", secao="Arquivo entregue e controle interno").
@@ -154,6 +156,7 @@ Aprovação vale antes do disparo, não depois do efeito; a política é **mais 
 python scripts/caso_raiz.py registrar --raiz <pasta do caso> --session-id <id da sessão>
 ```
 Troque cada <marcador> pelo valor entre aspas simples; se o valor tiver apóstrofo, escreva-o como '\'' (no bash).
+O `<id da sessão>` é o identificador real desta sessão, o que o harness informa; nunca invente nem deduza um identificador. Comando negado por `session_id_divergente`: refaça com o identificador que a negação informar.
 
 **Registrar a raiz é o PRIMEIRO passo de qualquer trabalho com pasta de caso** — sem isso os controles caem no `cwd`. Resolução da raiz: `governanca-caso.md` §13.1; peça fora do temporário: `governanca-entrega.md` §13.1.
 

@@ -52,6 +52,14 @@
 
 
 
+
+
+
+
+
+
+
+
 import argparse
 import datetime
 import hashlib
@@ -411,6 +419,35 @@ def troca_dita(texto):
     return ditos.pop() if len(ditos) == 1 else None
 
 
+
+
+
+
+_PREVIA = (("rapida", re.compile(r'(?<!\w)minuta rapida(?!\w)')),
+           ("completo", re.compile(r'(?<!\w)metodo completo(?!\w)')))
+
+
+def escolha_previa(texto):
+    """O modo que a mensagem nomeia pelo nome inteiro da opção, ou None."""
+    n = _norm(texto)
+    if n.rstrip().endswith("?"):
+        return None
+    ditos = set()
+    for modo, rx in _PREVIA:
+        for m in rx.finditer(n):
+
+
+            ini = max(n.rfind(c, 0, m.start()) for c in ".!?\n") + 1
+            fim = min([i for i in (n.find(c, m.end()) for c in ".!?\n") if i >= 0] or [len(n)])
+            if "?" in n[ini:fim + 1]:
+                continue
+            antes = re.findall(r'\w+', n[max(0, m.start() - 40):m.start()])[-3:]
+            if any(_NEGA_ANTES.fullmatch(w) for w in antes) or _DEPOIS_NEGA.match(n, m.end()):
+                continue
+            ditos.add(modo)
+    return ditos.pop() if len(ditos) == 1 else None
+
+
 def _ancora_registrar(entrada):
     cmd = entrada.get("command") if isinstance(entrada, dict) else None
     return isinstance(cmd, str) and "escolha_do_metodo" in cmd and "registrar" in cmd
@@ -433,11 +470,16 @@ def conferir_palavras(modo, palavras, env=None, livro=None, ancora=_ancora_regis
 
 
 
-    dito_p = escolha_da_resposta(palavras) or (troca_dita(palavras) if troca else None)
+
+
+
+
+    dito_p = (escolha_da_resposta(palavras) or escolha_previa(palavras)
+              or (troca_dita(palavras) if troca else None))
     if dito_p is None:
-        raise Recusa("as palavras não abrem por uma das duas opções («1», «a 2», «a rápida», «o completo»"
-                     + (", ou «método completo»/«minuta rápida» na troca" if troca else "")
-                     + "); grave a resposta dele à pergunta, como ele a escreveu")
+        raise Recusa("as palavras não abrem por uma das duas opções («1», «a 2», «a rápida», «o completo») "
+                     "nem nomeiam o método pelo nome inteiro («minuta rápida», «método completo»); grave a "
+                     "resposta dele à pergunta, ou a frase do pedido que já nomeia o método, como ele a escreveu")
     if dito_p != modo:
         raise Recusa(f"as palavras dizem «{dito_p}», e o modo gravado é «{modo}»")
     if falas_do_advogado is None:
@@ -450,8 +492,12 @@ def conferir_palavras(modo, palavras, env=None, livro=None, ancora=_ancora_regis
         dita = escolha_da_resposta(ultima) or troca_dita(ultima)
         if dita and dita != modo:
             raise Recusa(f"a última mensagem do advogado diz «{dita}», e o modo gravado é «{modo}»")
+        previas = [p for p in (escolha_previa(f) for f in falas) if p]
+        if previas and previas[-1] != modo:
+            raise Recusa(f"o advogado nomeou «{previas[-1]}» pelo nome inteiro, e o modo gravado é «{modo}»")
         return _nao_conferida("no Cowork remoto o registro guarda as mensagens dele, mas não a pergunta nem a "
-                              "caixa de perguntas" + ("; a última mensagem dele diz a mesma opção" if dita else ""),
+                              "caixa de perguntas" + ("; a última mensagem dele diz a mesma opção" if dita else "")
+                              + ("; ele já nomeou o método na mensagem" if previas else ""),
                               fonte)
     if troca:
         digitadas = [f for f in falas if f.origem == "digitada"]
@@ -460,7 +506,21 @@ def conferir_palavras(modo, palavras, env=None, livro=None, ancora=_ancora_regis
                     "resposta": " ".join(digitadas[-1].split())[:300]}
     resp, porque = falas_do_advogado.resposta_a_pergunta(falas, lambda f: escolha_da_resposta(f) is not None)
     if resp is None:
-        raise Recusa(f"{porque}. Faça a pergunta com o texto fixo e grave a resposta dele")
+
+        nomeadas = [(escolha_previa(f), f) for f in falas if getattr(f, "origem", None) == "digitada"]
+        nomeadas = [(p, f) for p, f in nomeadas if p]
+        if nomeadas:
+            previa, fala = nomeadas[-1]
+            if previa != modo:
+                raise Recusa(f"o advogado nomeou «{previa}» pelo nome inteiro, e o modo gravado é «{modo}». "
+                             "Não escolha por ele: grave o método que ele nomeou, ou pergunte e grave a resposta")
+            if _norm(palavras).strip(" .,;!") not in _norm(fala):
+                raise Recusa("as palavras gravadas não saem da mensagem em que ele nomeou o método; grave a "
+                             "frase dele, como ele a escreveu")
+            return {"estado": "conferida", "fonte": fonte, "motivo": None,
+                    "resposta": " ".join(fala.split())[:300]}
+        raise Recusa(f"{porque}. Faça a pergunta com o texto fixo, pela caixa de perguntas onde houver, "
+                     "e grave a resposta dele")
     dita = escolha_da_resposta(resp)
     if dita != modo:
         raise Recusa(f"a resposta do advogado à pergunta diz «{dita}», e o modo gravado é «{modo}». Não escolha "
@@ -605,16 +665,21 @@ def _parada_etapa_depois(fase, nome, pasta=None):
 def _parada_sem_escolha(porque, problema, pasta=None):
     return com_frase_marcador("PARADA: a minuta ainda não sai, porque o advogado não escolheu como quer a peça.\n"
             f"  Por quê: {porque}, e {problema}.\n"
-            "  O que fazer AGORA: faça ao advogado a pergunta abaixo, com estas palavras, e espere a resposta.\n"
+            "  O que fazer AGORA: se o pedido dele já nomeia o método pelo nome inteiro («minuta rápida» ou "
+            "«método completo»), não repergunte: grave a escolha com as palavras dele (comando abaixo) e siga "
+            "o modo. Senão, faça ao advogado a pergunta abaixo, com estas palavras, pela caixa de perguntas "
+            "da plataforma onde a superfície a oferecer (mesmo enunciado, opções «1. Minuta rápida» e "
+            "«2. Método completo»); texto numerado só onde não houver caixa. Espere a resposta.\n"
             "  Não escolha por ele, nem por urgência: quem tem pressa é ele, e ele diz.\n\n"
             + "\n".join("    " + linha for linha in PERGUNTA.split("\n")) + "\n\n"
             "  Com a resposta, grave-a com o "
             + _codigo(f"escolha_do_metodo.py registrar --pasta {_pasta_cmd(pasta)} --modo rapida|completo "
                       "--palavras <o que ele escreveu>")
             + " da skill de petição e siga o modo escolhido.\n"
-            "  Pergunte mesmo que o pedido dele fale em pressa ou no método: a escolha vale só como RESPOSTA a esta "
-            "pergunta, e o script confere a resposta no registro da conversa. Grave a resposta como ele a escreveu "
-            "(«1», «a rápida», «2», «o completo»).")
+            "  Pressa sem nomear o método («só a minuta», «o prazo está correndo») não é escolha: pergunte. "
+            "O script confere no registro da conversa a resposta à pergunta ou o nome inteiro do método na "
+            "mensagem dele. Grave as palavras como ele as escreveu («1», «a rápida», «2», «o completo», ou a "
+            "frase do pedido que nomeia o método).")
 
 
 def _parada_etapa(nome, pasta=None):
@@ -631,8 +696,9 @@ def _parada_pendencias(gaps, pasta=None):
     return com_frase_marcador("PARADA: o advogado escolheu o MÉTODO COMPLETO, e a peça ainda depende dele. A minuta com "
             "pendências não sai sem a resposta dele.\n"
             "  O que fazer AGORA: faça ao advogado a pergunta abaixo, com estas palavras, e espere a resposta.\n"
-            "  Não decida por ele: quem escolhe entre a minuta agora e resolver estes pontos é ele. Pela caixa de "
-            "perguntas, use o enunciado e a lista inteiros; no Cowork remoto, peça que ele responda digitando.\n\n"
+            "  Não decida por ele: quem escolhe entre a minuta agora e resolver estes pontos é ele. Onde houver "
+            "caixa de perguntas, ela é pergunta dela, com o enunciado e a lista inteiros e as opções 1 e 2, "
+            "nunca só em texto; sem caixa (Cowork remoto incluído), o texto abaixo e ele responde digitando.\n\n"
             + "\n".join("    " + linha for linha in pergunta_pendencias(gaps).split("\n")) + "\n\n"
             "  Resposta 1: grave-a com "
             + _codigo(f"escolha_do_metodo.py aceitar-pendencias --pasta {_pasta_cmd(pasta)} --peca "

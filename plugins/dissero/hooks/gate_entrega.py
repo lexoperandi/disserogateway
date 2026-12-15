@@ -3671,6 +3671,30 @@ _CODIGO_GRAVA = re.compile(
     r"appendFile|writeSync|AppendAll(?:Text|Lines)|symlink|os\.link\(|fs\.link|CreateSymbolicLink|"
     r"CreateHardLink|CreateFromDirectory|ZipFile\]", re.I)
 
+
+
+
+
+
+
+
+
+_ESCRITA_NA_SAIDA_PADRAO = re.compile(r'\b(?:sys\.(?:stdout|stderr)(?:\.buffer)?|process\.(?:stdout|stderr))\.write\(')
+_OFUSCACAO_NO_CODIGO = re.compile(r'\b(?:exec|eval|compile)\s*\(|b64decode|frombase64string', re.I)
+
+
+_CODIGO_POR_C = re.compile(
+    r'(?P<prog>(?:python[\d.]*|py|node)(?:\.exe)?(?:\s+-[A-Za-z]+)*?)\s+-c\s+(?P<q>["\'])(?P<codigo>(?:(?!(?P=q)).)*)(?P=q)',
+    re.S)
+
+
+def _sinal_no_codigo(corpo):
+    """O sinal de escrita, rede, compactação ou ofuscação no corpo de código entregue a interpretador (ver acima)."""
+    t = _ESCRITA_NA_SAIDA_PADRAO.sub("print(", _SYS_PATH.sub(" ", corpo or ""))
+    return _CODIGO_GRAVA.search(t) or _OFUSCACAO_NO_CODIGO.search(t)
+
+
+
 _LANCADORES = frozenset(("uv", "poetry", "pipx", "conda", "pdm", "hatch", "rye", "mamba", "micromamba"))
 _LANCADOR_COM_VALOR = frozenset(("-n", "--name", "-p", "--prefix", "--python", "--with", "--project",
                                  "--directory", "-e", "--env"))
@@ -3936,6 +3960,25 @@ def _no_plugin(p, raizes):
         k = _chave_caminho(p).rstrip("\\/")
     except (TypeError, ValueError):
         return False
+
+
+
+
+    try:
+        resolvido = _chave_caminho(os.path.realpath(p)).rstrip("\\/")
+    except (TypeError, ValueError, OSError):
+        resolvido = k
+    veredito = _no_plugin_chave(k, raizes)
+    if veredito is None and resolvido != k:
+        veredito = _no_plugin_chave(resolvido, raizes)
+    if veredito is not None:
+        return veredito
+    return bool(_PLUGIN_POR_PADRAO.search(low) or _ARQUIVO_SO_DO_PLUGIN.search(low))
+
+
+def _no_plugin_chave(k, raizes):
+    'A chave de caminho (normalizada) diante das raízes: True (na raiz ou antepassado próximo), False (saída do'
+
     casa = _chave_caminho(os.path.expanduser("~")).rstrip("\\/")
     for r in raizes:
         if k == r or k.startswith(r + os.sep):
@@ -3946,7 +3989,7 @@ def _no_plugin(p, raizes):
         if r.startswith(k + os.sep) and k != casa and len(os.path.splitdrive(k)[1].strip("\\/")) > 0 \
                 and r[len(k):].count(os.sep) <= _ANTEPASSADOS_PLUGIN:
             return True
-    return bool(_PLUGIN_POR_PADRAO.search(low) or _ARQUIVO_SO_DO_PLUGIN.search(low))
+    return None
 
 
 def _caminho_do_token(t, pasta):
@@ -5199,12 +5242,22 @@ def _origem_plugin_grossa(cmd, cwd, raizes, formas, corpos=()):
                 if prog in conhecidos and not _OPACO.search(seg):
                     continue
             opacos.append((seg, pasta))
-    opacos += [(corpo, cwd) for _dono, corpo in corpos]
-    if not opacos:
-        return None
+
+
+
+
+
+    for i, (seg, pasta) in enumerate(opacos):
+        m = _CODIGO_POR_C.fullmatch(seg.strip())
+        if m:
+            corpos = tuple(corpos) + (("-c", m.group("codigo")),)
+            opacos[i] = (m.group("prog"), pasta)
     texto = _SYS_PATH.sub(" ", "\n".join(s for s, _p in opacos))
-    sinal = _SINAL_ESCRITA.search(texto) or _CODIGO_GRAVA.search(texto)
-    if not sinal:
+    sinal = (_SINAL_ESCRITA.search(texto) or _CODIGO_GRAVA.search(texto)) if opacos else None
+    for _dono, corpo in corpos:
+        sinal = sinal or _sinal_no_codigo(corpo)
+    opacos += [(corpo, cwd) for _dono, corpo in corpos]
+    if not opacos or not sinal:
         return None
 
 
