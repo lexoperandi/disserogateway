@@ -911,18 +911,23 @@ def main():
     cadeia=[]; termo=None; venc_longo=None; marcos={}
 
 
+    ciencia=[]
+
+
     if a.disponibilizacao:
         disp=_data(a.disponibilizacao,"--disponibilizacao")
         pub=cal.prox_util(disp+timedelta(1)); cadeia.append(f"Disponibilização DJEN/DJe: {disp:%d/%m/%Y}")
         cadeia.append(f"Considerado PUBLICADO no 1º dia útil seguinte: {pub:%d/%m/%Y} (Lei 11.419, art. 4º, §3º)")
         ini=cal.prox_util(pub+timedelta(1)); cadeia.append(f"Termo inicial (1º dia útil após a publicação): {ini:%d/%m/%Y} (CPC art. 224, §§2º-3º)")
         comeco=pub
+        ciencia=[("Disponibilizada no Diário da Justiça eletrônico",disp),("Considerada publicada",pub)]
         marcos={disp:("marco","disponibilização no Diário da Justiça eletrônico: não conta"),
                 pub:("excluido","publicação (1º dia útil seguinte à disponibilização): dia do começo, excluído (CPC, art. 224, §§ 2º e 3º)")}
     elif a.publicacao:
         pub=_data(a.publicacao,"--publicacao"); cadeia.append(f"Publicação: {pub:%d/%m/%Y}")
         ini=cal.prox_util(pub+timedelta(1)); cadeia.append(f"Termo inicial (1º dia útil seguinte): {ini:%d/%m/%Y}")
         comeco=pub
+        ciencia=[("Publicada",pub)]
         marcos={pub:("excluido","publicação: dia do começo, excluído (CPC, art. 224, § 3º)")}
     elif a.intimacao:
         itm=_data(a.intimacao,"--intimacao"); cadeia.append(f"Intimação/ciência: {itm:%d/%m/%Y} (exclui-se o dia do começo)")
@@ -931,6 +936,7 @@ def main():
         else:
             ini=cal.prox_util(itm+timedelta(1)); cadeia.append(f"Termo inicial: {ini:%d/%m/%Y} (CPC 224 §1º / Súmula 310-STF)")
         comeco=itm
+        ciencia=[("Intimação ou ciência",itm)]
 
 
         marcos={itm:("excluido","intimação: dia do começo, excluído (decadência corre mesmo em dia não útil)"
@@ -961,6 +967,10 @@ def main():
                           f"Res. CNJ 455/2022, art. 20, §§ 1º e 4º)")
             cadeia.append(f"Dia do começo (dia útil seguinte à intimação): {curta['dia_do_comeco']:%d/%m/%Y} (CPC art. 231, V)")
         ini=curta["termo_inicial"]
+        ciencia=([("Confirmação do recebimento da citação eletrônica",conf)] if conf else
+                 [(r,d) for r,d in (("Envio ao Domicílio Judicial Eletrônico",env),
+                                    ("Consulta ao teor no Domicílio",con),
+                                    ("Intimação pelo Domicílio",curta["intimacao"])) if d is not None])
         for dia_m,papel_m in ((env,"envio ao Domicílio Judicial Eletrônico"),(con,"consulta ao teor no Domicílio"),
                               (curta["intimacao"],"intimação (Lei 11.419, art. 5º)"),
                               (conf,"confirmação do recebimento da citação eletrônica")):
@@ -1197,6 +1207,9 @@ def main():
              "urgente":0<=restam<=UTEIS_PARA_URGENTE,"vencido":restam<0,"referencia":hoje.isoformat(),
              "cadeia":cadeia,"avisos":avisos,"argumentos":sys.argv[1:],
              "vencimento_a_conferir":a_conferir,
+             "ciencia":[{"marco":r,"data":d.isoformat()} for r,d in ciencia],
+             "feriados_locais_verificados":bool(a.feriado or do_perfil),
+             "processo":a.processo or None,
              "suspensao_tribunal_ate":max(_SUSPENSAO_TRIBUNAL).isoformat() if _SUSPENSAO_TRIBUNAL else None,
              "conferencia_calendario":conf_linhas,
              "cobertura":COBERTURA.strip().split("\n")}

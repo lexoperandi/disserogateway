@@ -142,6 +142,16 @@
             "timeout": 30
           }
         ]
+      },
+      {
+        "matcher": "mcp__.*__(?:carregar_recurso|listar_recursos)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/cracha_sessao.sh\"",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "SubagentStop": [
