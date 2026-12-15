@@ -3211,7 +3211,9 @@ _VERBOS_PS = frozenset(("copy-item", "move-item", "cpi", "mi", "expand-archive",
 
 _INTERPRETE_INLINE = _re_sob_demanda(r"(?<![\w.-])(?:python[\d.]*|py|node|perl|ruby|php|deno|bun)(?:\.exe)?\b[^;&|\n]{0,200}?"
                                 r"(?:\s-[a-z]*[cepr]\b|\s-(?=\s|$)|<<)")
-_ESCRITA_NO_CODIGO = _re_sob_demanda(r"\bopen\([^)]*['\"][rbt]*[wax+]|write|copy|move|rename|replace|unlink|remove|rmtree|"
+
+
+_ESCRITA_NO_CODIGO = _re_sob_demanda(r"\bopen\([^)]*['\"][rbt]*[wax+]|write|copy|move|rename|replace\s*\(|unlink|remove|rmtree|"
                                 r"mkdir|makedirs|extract|symlink|urlretrieve|\bsystem\(|popen|subprocess|spawn|\bexec")
 
 _SHELL_INLINE = {"bash": ("-c",), "sh": ("-c",), "zsh": ("-c",), "dash": ("-c",), "cmd": ("/c", "/k"),
@@ -3252,6 +3254,12 @@ _EXECUCAO_DE_SCRIPT = r'(?<![\w/.-])(?:python[\d.]*|py)(?:\.exe)?\s+(?:-u\s+)*["
 
 
 
+_CD_E_EXECUCAO_DE_SCRIPT = (r'(?<![\w/.-])(?:cd|pushd)\s+["\']?%s/skills/[\w.-]+(?:/scripts)?["\']?\s*(?:&&|;|\n)\s*'
+                           r'(?:python[\d.]*|py)(?:\.exe)?\s+(?:-u\s+)*["\']?(?:scripts/)?[\w.-]+\.py["\']?(?=\s|$|[;&|])')
+
+
+
+
 
 
 _CODIGO_ACHA_CAMINHO = _re_sob_demanda(
@@ -3281,7 +3289,8 @@ def _inline_cita_a_fonte(c, raiz_p):
 
     if not raiz_p:
         return True
-    resto = re.sub(_EXECUCAO_DE_SCRIPT % re.escape(raiz_p), " ", c)
+    resto = re.sub(_CD_E_EXECUCAO_DE_SCRIPT % re.escape(raiz_p), " ", c)
+    resto = re.sub(_EXECUCAO_DE_SCRIPT % re.escape(raiz_p), " ", resto)
     sem_path = _SYS_PATH_NO_CODIGO.sub(" ", resto)
     if raiz_p in sem_path or _FONTE_DO_PLUGIN.search(sem_path) or "plugin_root" in sem_path:
         return True
@@ -4546,7 +4555,7 @@ _FERRAMENTAS_CONECTOR = frozenset((
     "liberar_versao",
     "perfil_do_advogado", "preparar_envio_timbrado", "registrar_clone", "registrar_perfil", "registrar_recusa",
     "versao_do_plugin", "guardar_julgados_conferidos", "julgados_conferidos", "carregar_recurso",
-    "preparar_conferencia", "recibo_da_conferencia", "situacao_dos_julgados"))
+    "preparar_conferencia", "recibo_da_conferencia", "situacao_dos_julgados", "registrar_recepcao"))
 
 
 _FERRAMENTAS_GENERICAS = frozenset(("listar_recursos",))

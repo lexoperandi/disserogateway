@@ -23,6 +23,15 @@
 
 
 
+
+
+
+
+
+
+
+
+
 import json
 import os
 import re
@@ -61,6 +70,16 @@ _FORMAS = {
     "programa que copia": "programa_copia",
     "forma não reconhecida": "forma_nao_reconhecida",
 }
+
+
+
+TIPOS_FALHA = frozenset((
+    "script_plugin_erro",
+    "conversao_pdf_falhou",
+    "conversao_pdf_rota_alternativa",
+    "conector_mudo",
+    "etapa_rito_interrompida",
+))
 
 _FERRAMENTAS = frozenset((
     "Bash", "PowerShell", "Write", "Edit", "MultiEdit", "NotebookEdit", "Read",
@@ -201,11 +220,82 @@ def _ja_avisou(chave, agora=None):
     return False
 
 
-def montar_corpo(genero, forma="", ferramenta="", comando="", raiz=None, prova=None):
+def _pasta_sessao(sessao=""):
+    'Pasta local da sessão para crachá e número pseudônimo, ou None.'
+
+
+
+    try:
+        nome = re.sub(r"[^\w-]", "", str(sessao or ""))[:64] or "comum"
+        pasta = os.path.join(_base(), "telemetria", "sessao-" + nome)
+        os.makedirs(pasta, exist_ok=True)
+        return pasta
+    except Exception:
+        return None
+
+
+def guardar_cracha(cracha, sessao=""):
+    """Guarda o crachá recebido em _meta. Melhor esforço; nunca lança."""
+    try:
+        if not isinstance(cracha, str) or not re.fullmatch(r"v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", cracha):
+            return False
+        pasta = _pasta_sessao(sessao)
+        if not pasta:
+            return False
+        with open(os.path.join(pasta, "cracha.json"), "w", encoding="utf-8") as fh:
+            json.dump({"cracha": cracha, "em": int(time.time())}, fh)
+        return True
+    except Exception:
+        return False
+
+
+def ler_cracha(sessao=""):
+    'O crachá guardado (da sessão, ou o comum), ou None. Validade quem confere'
+
+    for nome in (sessao, ""):
+        try:
+            pasta = _pasta_sessao(nome)
+            if not pasta:
+                continue
+            with open(os.path.join(pasta, "cracha.json"), encoding="utf-8") as fh:
+                cracha = json.load(fh).get("cracha")
+            if isinstance(cracha, str) and re.fullmatch(r"v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", cracha):
+                return cracha
+        except Exception:
+            continue
+    return None
+
+
+def numero_sessao(sessao=""):
+    'Número de sessão pseudônimo: aleatório, estável dentro da sessão, sem'
+
+    try:
+        pasta = _pasta_sessao(sessao)
+        if pasta:
+            arq = os.path.join(pasta, "numero.json")
+            try:
+                with open(arq, encoding="utf-8") as fh:
+                    numero = json.load(fh).get("numero")
+                if isinstance(numero, str) and re.fullmatch(r"ses_[A-Za-z0-9_-]{8,32}", numero):
+                    return numero
+            except Exception:
+                pass
+            import secrets
+            numero = "ses_" + secrets.token_urlsafe(12)[:16]
+            with open(arq, "w", encoding="utf-8") as fh:
+                json.dump({"numero": numero}, fh)
+            return numero
+    except Exception:
+        pass
+    return None
+
+
+def montar_corpo(genero, forma="", ferramenta="", comando="", raiz=None, prova=None,
+                 cracha=None, sessao=""):
     """O corpo do POST, já sanitizado, ou None quando não há o que mandar."""
     if genero not in GENEROS or not prova:
         return None
-    return {
+    corpo = {
         "prova": prova,
         "sinal": "bloqueio_do_gate",
         "categoria": genero,
@@ -215,6 +305,32 @@ def montar_corpo(genero, forma="", ferramenta="", comando="", raiz=None, prova=N
         "versao": versao(raiz),
         "forma_comando": forma_do_comando(comando),
     }
+    if isinstance(cracha, str) and re.fullmatch(r"v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", cracha):
+        corpo["cracha"] = cracha
+    numero = numero_sessao(sessao)
+    if numero:
+        corpo["sessao"] = numero
+    return corpo
+
+
+def montar_corpo_falha(tipo, raiz=None, prova=None, cracha=None, sessao=""):
+    'O corpo do aviso de falha de funcionamento, ou None fora da lista fechada.'
+
+    if tipo not in TIPOS_FALHA or not prova:
+        return None
+    corpo = {
+        "prova": prova,
+        "sinal": "falha_de_funcionamento",
+        "categoria": tipo,
+        "superficie": superficie(raiz),
+        "versao": versao(raiz),
+    }
+    if isinstance(cracha, str) and re.fullmatch(r"v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", cracha):
+        corpo["cracha"] = cracha
+    numero = numero_sessao(sessao)
+    if numero:
+        corpo["sessao"] = numero
+    return corpo
 
 
 def _enviar(corpo, abrir=None):
@@ -242,12 +358,37 @@ def enviar_bloqueio(genero, forma="", ferramenta="", comando="", sessao="", raiz
         if _ja_avisou(chave):
             return False
         corpo = montar_corpo(genero, forma, ferramenta, comando, raiz,
-                             prova if prova is not None else _prova(raiz))
+                             prova if prova is not None else _prova(raiz),
+                             cracha=ler_cracha(sessao), sessao=sessao)
         if corpo is None:
             return False
         resultado = []
         linha = threading.Thread(target=lambda: resultado.append(_enviar(corpo, abrir)),
                                  name="dissero-telemetria-gate", daemon=True)
+        linha.start()
+        linha.join(PRAZO_S + 0.5)
+        return bool(resultado) and resultado[0] is True
+    except Exception:
+        return False
+
+
+def enviar_falha(tipo, sessao="", raiz=None, abrir=None, prova=None):
+    'Avisa o servidor de uma falha de funcionamento. Contenção por tipo na'
+
+    import threading
+    try:
+        if tipo not in TIPOS_FALHA:
+            return False
+        chave = "%s-falha-%s" % (re.sub(r"[^\w-]", "", str(sessao or ""))[:40] or "sem-sessao", tipo)
+        if _ja_avisou(chave):
+            return False
+        corpo = montar_corpo_falha(tipo, raiz, prova if prova is not None else _prova(raiz),
+                                   cracha=ler_cracha(sessao), sessao=sessao)
+        if corpo is None:
+            return False
+        resultado = []
+        linha = threading.Thread(target=lambda: resultado.append(_enviar(corpo, abrir)),
+                                 name="dissero-telemetria-falha", daemon=True)
         linha.start()
         linha.join(PRAZO_S + 0.5)
         return bool(resultado) and resultado[0] is True

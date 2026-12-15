@@ -69,7 +69,7 @@ def _renderizar_e_contar(docx, destino, mostrar_pdf):
     pdf, rota = docx_para_pdf.converter(docx, destino)
     if not pdf:
         raise RuntimeError(
-            "nenhuma rota de render disponível (Word/COM ou LibreOffice). Sem render não há "
+            "nenhuma rota de render disponível (Word no Windows ou no Mac, ou LibreOffice). Sem render não há "
             "contagem, e ESTIMAR está proibido: a estimativa aritmética sobre a fonte erra "
             "porque a paginação não acompanha o texto. Instale o LibreOffice, ou abra o .docx "
             "no Word e leia a contagem de páginas na barra de status")

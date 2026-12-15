@@ -54,8 +54,8 @@ except Exception:
 
 NOME = "ETAPAS_TENTADAS.json"
 SCHEMA = "dsr.etapas_tentadas.v1"
-ETAPAS = (("verificacao", "verificação das citações"), ("visual_law", "formatação"),
-          ("lint", "conferência final"), ("conselho", "revisão do Conselho"))
+from etapas_da_peca import NOME as _NOME_DA_ETAPA
+ETAPAS = tuple((f, _NOME_DA_ETAPA[f]) for f in ("verificacao", "visual_law", "lint", "conselho"))
 NOMES = dict(ETAPAS)
 MOTIVOS = ("script_falhou", "sem_subagente", "tempo_esgotado")
 

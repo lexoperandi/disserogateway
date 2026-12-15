@@ -141,8 +141,8 @@ def _emitir_trace(fase, evento, dados):
     except Exception:
         return
 
-ORDEM = ("briefing", "prazo", "estrategia", "adversarial", "mapa", "redacao",
-         "verificacao", "visual_law", "lint", "conselho", "entrega")
+
+from etapas_da_peca import ORDEM
 RISCOS = ("alto", "baixo")
 
 

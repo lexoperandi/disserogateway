@@ -101,16 +101,18 @@ O_QUE_FICOU_SEM_FAZER = ("jurisprudência não confirmada, estratégia e roteiro
 
 
 
-ETAPAS_ANTES_DA_REDACAO = (("briefing", "o levantamento do caso"), ("prazo", "o cálculo do prazo"),
-                           ("estrategia", "a estratégia, com a aprovação do advogado"),
-                           ("mapa", "o roteiro de argumentos, com a aprovação do advogado"))
-ETAPAS_DEPOIS = (("verificacao", "verificação das citações"),
+import etapas_da_peca
+
+ETAPAS_ANTES_DA_REDACAO = tuple((f, etapas_da_peca.com_artigo(f))
+                                for f in etapas_da_peca.entre("briefing", "mapa"))
+
+
+ETAPAS_DEPOIS = (("verificacao", etapas_da_peca.NOME["verificacao"]),
 
 
 
                  ("relacao_precedentes", "relação de precedentes"),
-                 ("visual_law", "formatação"),
-                 ("lint", "conferência final"), ("conselho", "revisão do Conselho"))
+                 *((f, etapas_da_peca.NOME[f]) for f in ("visual_law", "lint", "conselho")))
 ETAPA_RELACAO = "relacao_precedentes"
 PECA_STATE = "PECA_STATE.json"
 
@@ -545,6 +547,14 @@ def _estado_da_peca(pasta):
     return None
 
 
+def _antes_da_redacao(st):
+    'As etapas antes da redação que valem para esta peça: o teste da tese só quando exigido,'
+
+    exige = (isinstance(st, dict) and st.get("exigir_adversarial") is True) or \
+        os.environ.get("DSR_EXIGIR_ADVERSARIAL", "").strip().lower() in ("1", "true", "sim")
+    return [(f, n) for f, n in ETAPAS_ANTES_DA_REDACAO if f != "adversarial" or exige]
+
+
 def _feita(st, fase):
     f = (st.get("fases") or {}).get(fase) if isinstance(st.get("fases"), dict) else None
     return isinstance(f, dict) and f.get("status") == "concluida"
@@ -939,7 +949,7 @@ def _pendencias_do_completo(texto, pasta, reg):
     if st is None:
         return [], [], _parada_etapa("começar o método pela skill de petição (o registro das etapas da peça "
                                      "ainda não existe)", pasta)
-    for fase, nome in ETAPAS_ANTES_DA_REDACAO:
+    for fase, nome in _antes_da_redacao(st):
         if not _feita(st, fase):
             return [], [], _parada_etapa(nome, pasta)
     _reg_p, pend_p, parada_p = pesquisa_tentada.exigir(texto, pasta, completo=True)
@@ -1049,7 +1059,7 @@ def situacao(pasta):
     retomada = bool(reg and reg["modo"] == "completo" and any(h.get("modo") == "rapida" for h in hist))
     st = _estado_da_peca(pasta) or {}
     valem, faltam = [], []
-    for fase, nome in ETAPAS_ANTES_DA_REDACAO:
+    for fase, nome in _antes_da_redacao(st):
         (valem if st and _feita(st, fase) else faltam).append(nome)
     if st and _feita(st, "redacao"):
         valem.append("a redação")
