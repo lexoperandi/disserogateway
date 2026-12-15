@@ -2661,7 +2661,7 @@ def cmd_avancar(args):
 
 
 def cmd_reabrir(args):
-    'Devolução do conselho (SKILL.md §8): reabre uma fase e TODAS as posteriores para um'
+    'Devolução do conselho (§8 da skill, no bloco peticao-entrega): reabre uma fase e TODAS as posteriores para um'
 
     st = carregar(args.state)
     F = args.fase
