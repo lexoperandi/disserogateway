@@ -809,8 +809,17 @@ def build(md_path, out_docx, identidade=False, force=False, check_only=False,
             shutil.rmtree(work, ignore_errors=True)
             work = core.dir_de_trabalho("dsrvl_build_")
             identidade = False
-            pendencias.append(("sem o timbrado do escritório (perfil não configurado): o "
-                               "documento saiu sem cabeçalho e rodapé", None))
+            if _perfil:
+
+
+                pendencias.append(("não consegui carregar o timbrado do escritório nesta sessão: a peça saiu "
+                                   "sem cabeçalho e rodapé. Confira antes de protocolar; numa próxima sessão "
+                                   "ele é carregado de novo, e, repetindo, avise o suporte", None))
+                if _pa is not None and hasattr(_pa, "registrar_degradada"):
+                    _pa.registrar_degradada("timbrado_ausente")
+            else:
+                pendencias.append(("sem o timbrado do escritório (perfil não configurado): o "
+                                   "documento saiu sem cabeçalho e rodapé", None))
             montado = _montar(work, False)
         n_links, advogado = montado
         try:
@@ -845,6 +854,9 @@ def build(md_path, out_docx, identidade=False, force=False, check_only=False,
             print("ERRO: a faixa de MINUTA COM PENDÊNCIAS não ficou no primeiro parágrafo do "
                   "corpo (logo depois da capa, ou no topo sem capa); nada foi gerado.")
             sys.exit(2)
+
+
+        _marcar_saida_do_rito(out_docx)
         n_tbl = body_xml.count("<w:tbl>")
         n_p = body_xml.count("<w:p>")
         print(f"OK → {out_docx} | {n_p} parágrafos, {n_tbl} elementos estruturais, "
@@ -935,6 +947,24 @@ def _recusar_texto_oculto(out_docx):
           "vir do documento de origem ou do modelo do escritório; diga ao advogado onde está e gere "
           "de novo sem o trecho.")
     sys.exit(2)
+
+
+def _marcar_saida_do_rito(caminho):
+    'Registra a minuta gerada como SAÍDA do rito (`<base>/anonimizacao/saidas/<impressão>.saida`): o checkpoint da'
+
+
+    try:
+        import hashlib
+        import caso_raiz as _cr
+        h = hashlib.sha256()
+        with open(caminho, "rb") as fh:
+            for bloco in iter(lambda: fh.read(1 << 20), b""):
+                h.update(bloco)
+        d = os.path.join(_cr.base_dir(), "anonimizacao", "saidas")
+        os.makedirs(d, exist_ok=True)
+        open(os.path.join(d, h.hexdigest()[:16] + ".saida"), "w").close()
+    except Exception:
+        pass
 
 
 def _tem_marca(caminho):

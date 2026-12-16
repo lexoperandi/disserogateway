@@ -179,7 +179,7 @@ def recomendacao(cor, categorias):
     """A frase ao advogado, em português de advogado, sem trecho do documento e sem nome de ferramenta."""
     if cor == "vermelho":
         rot = ", ".join(dict.fromkeys(a["rotulo"] for a in categorias if a["cor"] == "vermelho"))
-        return (f"A leitura feita no seu computador encontrou {rot} neste documento. Recomendo anonimizar e tratar o "
+        return (f"A leitura feita no seu computador encontrou {rot} neste documento. Recomendo pseudonimizar e tratar o "
                 "documento como sigiloso (leitura só no computador). A decisão é sua, e a leitura automática não "
                 "substitui a sua conferência.")
     if cor == SEM_LEITURA:
@@ -187,7 +187,7 @@ def recomendacao(cor, categorias):
                 "ele traz dado sensível: decida pelo que você sabe do documento, e trate como sigiloso na dúvida.")
     if cor == "amarelo":
         rot = ", ".join(dict.fromkeys(a["rotulo"] for a in categorias))
-        return (f"A leitura feita no seu computador encontrou dados pessoais comuns ({rot}). A anonimização troca "
+        return (f"A leitura feita no seu computador encontrou dados pessoais comuns ({rot}). A pseudonimização troca "
                 "esses dados por marcadores antes da leitura.")
     return ("As regras automáticas, aplicadas no seu computador, não acharam dado pessoal neste texto. Isso não quer "
             "dizer que não haja: nome sem qualificação, manuscrito e imagem a regra não vê.")
@@ -221,7 +221,7 @@ def main(argv=None):
     if cor == "verde" and SEM_LEITURA in cores:
         cor = SEM_LEITURA
     print(json.dumps({"ok": True, "cor": cor, "documentos": resultados,
-                      "aviso": "sugestão por leitura automática; quem decide anonimizar e o sigilo é o advogado"},
+                      "aviso": "sugestão por leitura automática; quem decide pseudonimizar e o sigilo é o advogado"},
                      ensure_ascii=False))
     return 0
 

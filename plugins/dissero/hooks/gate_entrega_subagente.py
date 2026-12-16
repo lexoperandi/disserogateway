@@ -217,6 +217,9 @@ def capitulo_do_briefing(texto):
 
         texto = re.sub(r"\A(?:\s*\n)*[ \t]*Regras:[^\n]*(?:\n[ \t]*(?:[-*•][ \t]*)?[^\s]*(?:/|\.md)[^\n]*)*(?:\n|\Z)",
                        "", texto, count=1)
+
+
+        texto = re.sub(r"\A[ \t]*Prova:[ \t]*[\w-]+\.\d{8}\.[\w-]+[ \t]*(?:\n|\Z)", "", texto, count=1)
     primeira = next((ln for ln in texto.splitlines() if ln.strip()), "")
     m = MARCA_CAPITULO.match(primeira)
     if m:

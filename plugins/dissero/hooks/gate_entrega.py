@@ -2850,7 +2850,7 @@ def _marcador_restante(evento, alvo, origens=()):
         achados = sorted(set(_MARCADOR_RX.findall(_texto_de_todas_as_partes(caminho))))
         if achados:
             exemplo = ", ".join(achados[:4]) + (f" e mais {len(achados) - 4}" if len(achados) > 4 else "")
-            return (f"Entrega de PEÇA BLOQUEADA: MARCADOR DA ANONIMIZAÇÃO em {os.path.basename(caminho)} "
+            return (f"Entrega de PEÇA BLOQUEADA: MARCADOR DA PSEUDONIMIZAÇÃO em {os.path.basename(caminho)} "
                     f"({exemplo}). A minuta foi escrita sobre o texto mascarado e ainda não recebeu os nomes reais. "
                     f"Rode a reversão no texto da peça (`pseudonimizar_local.py --reverter`, na raiz local segura, "
                     f"com o mapa do documento), gere o .docx de novo e entregue o novo.")
@@ -4244,6 +4244,11 @@ def _origem_plugin_seg(seg, pasta, raizes, formas, lidos):
                 continue
             if t.startswith("@") or "=@" in t or not _opcao(t):
                 caminhos.append(_caminho_do_token(t, pasta))
+
+
+                aberto = re.sub(r"^\$?\(+|\)+$", "", t)
+                if aberto != t:
+                    caminhos.append(_caminho_do_token(aberto, pasta))
             i += 1
     caminhos += [_caminho_do_token(e, pasta) for e in _entradas_redirecionadas(toks)]
     if prog == "dd":

@@ -256,18 +256,52 @@ def registrar_leitura(session_id, raiz, blocos_n, documento, arquivo="", agora=N
     return True, alvo
 
 
-def anotar_leitores(blocos, documento):
-    """O pedido de cada leitor, com a marca que o gate reconhece e a instrução de leitura."""
+
+
+
+
+
+
+
+REGRAS_DO_LEITOR = "dissero-orquestrador/references/governanca-{bloco}.md".format(bloco="leitura")
+LINHA_PROVA = "Prova: {prova}"
+SAIDA_DO_LEITOR = (
+    "Devolva só JSON, sem prosa e sem o texto bruto, com as chaves bloco_id, paginas, fatos_chave, datas, valores, "
+    "dispositivos_citados, documentos_referenciados, contradicoes_internas, trechos_literais_relevantes (cada um com "
+    "pagina e trecho) e lacunas, e a página de cada trecho.")
+
+
+def prova_da_copia(agora=None):
+    """A prova do dia desta cópia, gerada pelo selo ao lado deste script; None sem carimbo legível."""
+    caminho = os.path.join(os.path.dirname(os.path.abspath(__file__)), "selo_instalacao.py")
+    if not os.path.isfile(caminho):
+        return None
+    try:
+        import datetime as _dt
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("_dsr_selo_instalacao_leitor", caminho)
+        selo = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(selo)
+        carimbo = selo.ler_carimbo(selo.Path(caminho).resolve().parent / selo.CARIMBO)
+        return selo.prova_de_agora(carimbo, agora or _dt.datetime.now(_dt.timezone.utc))
+    except Exception:
+        return None
+
+
+def anotar_leitores(blocos, documento, prova=None):
+    'O pedido de cada leitor: a marca que o gate reconhece, a linha «Regras:», a «Prova:» do dia (com carimbo) e a'
+
     n = len(blocos)
+    prova = prova if prova is not None else prova_da_copia()
     for k, b in enumerate(blocos, 1):
         ini, fim = b["paginas"]
         b["tipo_do_leitor"] = TIPO_LEITOR
         b["prompt_do_leitor"] = (
-            MARCA_LEITOR.format(k=k, n=n, doc=documento)
-            + f" Leia SOMENTE as páginas {ini} a {fim}, com {b['instrucao']}, e devolva a extração "
-              "estruturada do contrato do agente de bloco (dissero-ingestao/references/mapa-sintese.md). "
-              "Não leia o resto do documento, não conclua sobre o caso e marque como lacuna a página "
-              "ilegível.")
+            MARCA_LEITOR.format(k=k, n=n, doc=documento) + "\n"
+            + "Regras: " + REGRAS_DO_LEITOR + "\n"
+            + (LINHA_PROVA.format(prova=prova) + "\n" if prova else "") + "\n"
+            + f"Leia SOMENTE as páginas {ini} a {fim}, com {b['instrucao']}. Não leia o resto do documento, não "
+              "conclua sobre o caso e marque como lacuna a página ilegível. " + SAIDA_DO_LEITOR)
     return blocos
 
 
