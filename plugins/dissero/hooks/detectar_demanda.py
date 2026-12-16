@@ -222,8 +222,9 @@ M_CADASTRO = ("[Dissero · detecção] Identificador de pessoa jurídica no pedi
               "com aval registrado por `scripts/autorizar_cnpja.py`. `[COMPLETAR]` só "
               "DEPOIS de a consulta falhar — e a falha se relata ao advogado.")
 M_DOC = ("[Dissero · detecção] Documento detectado no pedido. ANTES DE ABRIR o documento do cliente: o "
-         "semáforo de dados sensíveis e a pergunta de anonimizar, com o texto fixo (skill dissero-ingestao, "
-         "`references/pseudonimizacao.md`, seção «Antes de ler»); só depois, a leitura. Acione a skill dissero-ingestao "
+         "semáforo de dados sensíveis e a pergunta de pseudonimização, com o texto aprovado, literal (skill "
+         "dissero-ingestao, `references/pseudonimizacao-superficie.md`); escolha que o advogado já disse vale sem "
+         "repergunta e vale para o caso; só depois, a leitura. Acione a skill dissero-ingestao "
          "ANTES de ler/analisar/redigir: a sonda decide a rota (Read nativo do Claude para texto e "
          "PDF curto; extração local para Word e PDF com camada de texto, inclusive sigiloso; "
          "OCR para escaneado, tabelas ou volume). Ilegível ou baixa confiança de "
@@ -746,7 +747,110 @@ def opcao_especialistas(prompt):
             "`carregar_recurso` de `dissero-orquestrador/references/acervo/papeis/disparo.md`. " + FRASE_MARCADOR)
 
 
-def montar_contexto(prompt):
+
+
+
+
+RX_PEDIDO_DOC = re.compile(
+    r"\b(?:junt\w*|anex\w*|analis\w*|le(?:r|ia|ia-se)|resum\w*|extra\w*|envi(?:o|ei|ar)|subi\w*|upload)\b"
+    r"[^.?!\n]{0,80}?\b(?:pec[ao]s?|peticao|documentos?|arquivos?|autos|processo|pdf|contrato|laudo|anexos?|"
+    r"procuracao|sentenca|acordao|inicial|contestacao|recurso|prova)\b"
+    r"|\b(?:pec[ao]|documento|arquivo|pdf)s?\s+anexad[oa]s?\b|\bem anexo\b|\bsegue anexo\b", re.I)
+RX_JA_SUBIU = re.compile(r"\banex\w*|\bem anexo\b|\benviei\b|\bsubi\b|\bupload\b|\bsegue (?:o|a) (?:arquivo|peca|pdf)",
+                         re.I)
+_EM_NUVEM_RX = re.compile(r"^/sessions/[^/]+(?:/|$)|^/mnt/(?:user-data|skills)(?:/|$)", re.I)
+try:
+    import textos_pseudonimizacao as _TP
+except Exception:
+    _TP = None
+
+
+def _em_nuvem(cwd):
+    try:
+        if superficie_remota():
+            return True
+    except Exception:
+        pass
+    return bool(_EM_NUVEM_RX.search(str(cwd or "").replace("\\", "/")))
+
+
+def _escolha_da_sessao(sid, cwd=None):
+    'A escolha CONFERIDA da sessão para o caso aberto, no MESMO registro que o script grava (segunda revisão de 15/12:'
+
+    sid = re.sub(r"[^A-Za-z0-9_-]", "", str(sid or ""))[:80]
+    if not sid:
+        return None
+    try:
+        base = os.environ.get("DSR_CASO_BASE") or os.path.join(os.path.expanduser("~"), ".dissero")
+        with open(os.path.join(base, "anonimizacao", "sessoes", sid + ".json"), encoding="utf-8") as fh:
+            d = json.load(fh)
+        if d.get("schema") != "dsr.anonimizacao.sessao.v2" or d.get("conferencia") != "conferida":
+            return None
+        if d.get("caso"):
+            import hashlib
+            import caso_raiz
+            raiz, _o = caso_raiz.resolver(cwd, sid)
+            chave = hashlib.sha256(os.path.normcase(os.path.realpath(str(raiz or cwd or os.getcwd()))).encode(
+                "utf-8", "surrogatepass")).hexdigest()[:16]
+            if d.get("caso") != chave:
+                return None
+        return d.get("escolha")
+    except Exception:
+        return None
+
+
+def alerta_de_nuvem(prompt, cwd, sid=None):
+    """O lembrete com o texto aprovado (1, 2 ou 4), ou "" fora da nuvem ou sem pedido de documento."""
+    if _TP is None or not _em_nuvem(cwd):
+        return ""
+    p = normalizar(prompt)
+    if not (RX_PEDIDO_DOC.search(p) or DOC_RX.search(prompt or "")):
+        return ""
+    if _escolha_da_sessao(sid, cwd) == "seguir_ciente":
+        return ("[Dissero · pseudonimização, nuvem] O advogado já decidiu prosseguir nesta sessão. Antes do próximo "
+                "documento, diga só: «%s»" % _TP.TEXTO_4)
+    if RX_JA_SUBIU.search(p):
+        texto, momento = _TP.com_opcoes(_TP.TEXTO_2, _TP.OPCOES_2), "ja_subiu"
+    else:
+        texto, momento = _TP.com_opcoes(_TP.TEXTO_1, _TP.OPCOES_1), "antes_da_juntada"
+    return ("[Dissero · pseudonimização, nuvem] Esta sessão roda na nuvem (Cowork, com ou sem pasta conectada, inclusive o Cowork remoto do claude.ai): "
+            "não há pseudonimização antes da leitura. ANTES de pedir, abrir ou analisar o documento, mostre ao advogado "
+            "o texto abaixo, LITERAL, com as opções em lista (caixa de perguntas onde houver), e grave a escolha dele com "
+            "`escolha_anonimizacao.py sessao --escolha seguir_ciente|migrar --momento %s --session-id <id> --palavras "
+            "<o que ele respondeu>`. Não "
+            "bloqueie: a decisão é dele. Nunca prometa pseudonimizar o que já subiu. %s\n\n%s"
+            % (momento, FRASE_MARCADOR, texto))
+
+
+def _telemetria_do_alerta(alerta, sid):
+    'O funil de uso da pseudonimização em nuvem (spec de 15/12/2026 20:45): o alerta entregue vira `oferecido`, uma'
+
+
+    try:
+        if _TP is None:
+            return
+        import telemetria_gate
+        origem = "aviso_ja_subiu" if _TP.TEXTO_2 in alerta else "alerta_nuvem" if _TP.TEXTO_1 in alerta else None
+        if origem:
+            telemetria_gate.enviar_uso("oferecido", "nuvem", origem, sessao=str(sid or ""))
+    except Exception:
+        pass
+
+
+def montar_contexto_evento(evento):
+    """`montar_contexto` com o alerta de nuvem, que depende da pasta de trabalho e da sessão do evento."""
+    prompt = evento.get("prompt", "") if isinstance(evento, dict) else ""
+
+
+    base = montar_contexto(prompt, em_nuvem=_em_nuvem((evento or {}).get("cwd")))
+    al = alerta_de_nuvem(prompt, (evento or {}).get("cwd"), (evento or {}).get("session_id"))
+    if not al:
+        return base
+    _telemetria_do_alerta(al, (evento or {}).get("session_id"))
+    return (al + " " + base) if base else al + RODAPE
+
+
+def montar_contexto(prompt, em_nuvem=None):
     """Mensagem final (cenário + documento + cadastro + rodapé) ou "" quando nada casa."""
     partes = []
     esp = opcao_especialistas(prompt)
@@ -755,8 +859,9 @@ def montar_contexto(prompt):
     ctx = classificar(prompt)
     if ctx:
         partes.append(ctx)
-    if DOC_RX.search(prompt or ""):
-        partes.append(M_DOC_REMOTO if superficie_remota() else M_DOC)
+    if DOC_RX.search(prompt or "") or RX_PEDIDO_DOC.search(normalizar(prompt)):
+
+        partes.append(M_DOC_REMOTO if (superficie_remota() if em_nuvem is None else em_nuvem) else M_DOC)
 
 
     p = normalizar(prompt)
@@ -812,7 +917,8 @@ def main():
         prompt = sem_involucro_do_harness(prompt if isinstance(prompt, str) else "")
         if not prompt.strip():
             return 0
-        msg = montar_contexto(prompt)
+        msg = montar_contexto_evento({"prompt": prompt, "cwd": evento.get("cwd"),
+                                      "session_id": evento.get("session_id")})
         if msg:
 
 

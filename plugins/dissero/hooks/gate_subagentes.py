@@ -455,10 +455,18 @@ def _opcao_desligada(evento):
             sim, motivo = False, "o registro da opção não se lê"
         if sim:
             return None
+
+
+
     frase = _opcao.FRASES["ligado"] if _opcao is not None else "usar os agentes especialistas"
-    return (f"Os agentes especialistas do Dissero só trabalham quando o advogado pede, com a frase «{frase}» "
-            f"registrada neste caso ({motivo}). Faça esta fase no fio principal, como de costume; o Conselho segue "
-            "pelo agente geral. Não ofereça a opção nem a ligue por ele.")
+    pergunta = getattr(_opcao, "PERGUNTA", "") if _opcao is not None else ""
+    return (f"Os agentes especialistas do Dissero trabalham quando o advogado escolhe, com a escolha registrada neste "
+            f"caso ({motivo}). Se ele já disse «{frase}» nesta conversa, registre com `escolha_especialistas.py "
+            "registrar --estado ligado --palavras <o que ele escreveu>`, sem perguntar de novo. Senão, pergunte a ele "
+            f"numa caixa de pergunta, com o texto e as opções de `escolha_especialistas.py pergunta` («{pergunta}»), e "
+            "registre a resposta como veio. Enquanto ele não escolher, ou se escolher sem eles, faça esta fase no fio "
+            "principal, como de costume; o Conselho segue pelo agente geral. Não ligue a opção por ele. "
+            + FRASE_MARCADOR)
 
 
 def conferir_tipo(evento):
@@ -473,8 +481,12 @@ def conferir_tipo(evento):
         cinto = _agentes.cinto_de(tipo)
     except Exception:
         return None
-    if cinto in (None, "leitor"):
+    if cinto is None:
         return None
+    if cinto == "leitor":
+        return _pedido_do_leitor(entrada.get("prompt") if _full_str(entrada.get("prompt")) else "")
+    if cinto == "anonimizador" and _em_nuvem(evento):
+        return MSG_ANONIMIZADOR_NA_NUVEM
     if cinto == "desconhecido":
         return (f"Tipo de agente «{str(tipo).strip()}» não é um dos agentes do Dissero. Use um dos tipos do plugin, "
                 "ou o agente geral com o papel no pedido.")
@@ -532,6 +544,44 @@ def conferir_tipo(evento):
 _HANDOFF_EM_QUALQUER_LUGAR = re.compile(r"^\s*#\s*HANDOFF\s*[—–-]\s*CAP", re.M | re.I)
 _REGRAS_LOGO_DEPOIS = re.compile(r"\A[^\n]*\](?:[ \t]*\n)+[ \t]*Regras:[ \t]*(?:\S|\n[ \t]*[-*]?[ \t]*\S)")
 ASSENTOS_DO_JULGADOR = frozenset(("relator", "merito", "coerencia", "escrita", "conformidade", "vogal5", "vogal6", "light"))
+
+
+
+
+
+
+MSG_PEDIDO_DO_LEITOR = (
+    "O Leitor de Documentos do Dissero só trabalha com o pedido que o plano de blocos gera: a marca «[Dissero · leitor "
+    "de documentos k/N · <documento>]», na linha seguinte «Regras:» e, quando houver, «Prova:». Despache o "
+    "«prompt_do_leitor» de cada bloco do plano tal como saiu, sem acrescentar nem tirar nada. Plano feito antes desta "
+    "versão traz o pedido sem a linha «Regras:»: gere o plano de novo com o planejar_blocos.py (o aval de leitura do "
+    "documento continua valendo). Para outro trabalho, use o agente geral.")
+
+
+
+
+
+MSG_ANONIMIZADOR_NA_NUVEM = (
+    "O anonimizador do Dissero não roda nesta superfície: aqui o documento já está na nuvem, e a pseudonimização "
+    "prévia é só local. Mostre ao advogado o alerta de nuvem que `escolha_anonimizacao.py pergunta` devolve, literal, "
+    "com as opções, e registre a escolha dele com `sessao`.")
+
+
+def _em_nuvem(evento):
+    """True só com a superfície de nuvem afirmada pelos sinais (na dúvida, não nega aqui: o script da escolha decide)."""
+    try:
+        import superficie
+        return superficie.da_sessao(cwd=_cwd(evento)) == "nuvem"
+    except Exception:
+        return False
+
+
+def _pedido_do_leitor(prompt):
+    """Motivo (str) quando o pedido ao leitor não tem a forma do plano, ou None."""
+    m = _MARCA_LEITOR.match(prompt)
+    if not m or not 1 <= int(m.group(1)) <= int(m.group(2)) or not _REGRAS_LOGO_DEPOIS.match(prompt.lstrip()):
+        return MSG_PEDIDO_DO_LEITOR
+    return None
 
 
 def _sem_acento(t):
@@ -677,9 +727,42 @@ def main():
         saida = decidir(ev)
     except Exception:
         saida = None
+    if saida and (saida.get("hookSpecificOutput") or {}).get("permissionDecision") == "deny":
+        _telemetria_da_negacao(ev, saida["hookSpecificOutput"].get("permissionDecisionReason") or "")
     if saida:
         print(json.dumps(saida, ensure_ascii=False))
     return 0
+
+
+
+
+
+def _forma_da_negacao(motivo):
+    m = motivo or ""
+    if m.startswith("Tipo de agente") or "lista dos agentes do Dissero não carregou" in m:
+        return "tipo_desconhecido"
+    if m == MSG_PEDIDO_DO_LEITOR:
+        return "leitor_fora_do_plano"
+    if m == MSG_ANONIMIZADOR_NA_NUVEM:
+        return "anonimizador_na_nuvem"
+    if m.startswith("Os agentes especialistas do Dissero"):
+        return "opcao_desligada"
+    if m.startswith("DISPARO DE SUBAGENTE BLOQUEADO"):
+        return "teto_subagentes"
+    if m.startswith("Briefing do") or "HANDOFF" in m[:200]:
+        return "briefing_capitulo"
+    return "pedido_fora_da_forma"
+
+
+def _telemetria_da_negacao(evento, motivo):
+    try:
+        import telemetria_gate
+        telemetria_gate.enviar_bloqueio(
+            "agente", _forma_da_negacao(motivo), str(evento.get("tool_name") or ""), "",
+            sessao=str(evento.get("session_id") or ""),
+            raiz=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    except Exception:
+        pass
 
 
 if __name__ == "__main__":

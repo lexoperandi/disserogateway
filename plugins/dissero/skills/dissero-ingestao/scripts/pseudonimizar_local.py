@@ -2526,6 +2526,15 @@ def main():
                                      "forem de pessoa; o texto mascarado só é lido depois dessa revisão.")
                       if so_nomes else None,
                       "revisao_humana_obrigatoria": True}, ensure_ascii=False))
+
+
+
+    try:
+        import uso_pseudonimizacao
+        uso_pseudonimizacao.contar("concluido", "local_pasta", "checkpoint_local", caso=str(caso_id or ""),
+                                   sessao=str(getattr(args, "session_id", None) or os.environ.get("CLAUDE_CODE_SESSION_ID", "")))
+    except Exception:
+        pass
     return 0
 
 

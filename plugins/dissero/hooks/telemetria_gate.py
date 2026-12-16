@@ -51,6 +51,7 @@ GENEROS = frozenset((
     "leitura_copia",
     "anonimizacao",
     "falha_gate",
+    "agente",
 ))
 
 
@@ -73,12 +74,34 @@ _FORMAS = {
 
 
 
+FORMAS_DE_AGENTE = frozenset((
+    "tipo_desconhecido", "leitor_fora_do_plano", "anonimizador_na_nuvem", "opcao_desligada", "teto_subagentes",
+    "briefing_capitulo", "pedido_fora_da_forma",
+))
+
+
+
 TIPOS_FALHA = frozenset((
     "script_plugin_erro",
     "conversao_pdf_falhou",
     "conversao_pdf_rota_alternativa",
     "conector_mudo",
     "etapa_rito_interrompida",
+    "agente_sem_regras",
+))
+
+
+
+
+
+MOTIVOS_DEGRADACAO = frozenset((
+    "timbrado_ausente",
+
+
+    "perfil_ausente",
+    "assinatura_ausente",
+    "conversao_degradada",
+    "outra",
 ))
 
 _FERRAMENTAS = frozenset((
@@ -333,6 +356,26 @@ def montar_corpo_falha(tipo, raiz=None, prova=None, cracha=None, sessao=""):
     return corpo
 
 
+def montar_corpo_degradada(motivo, raiz=None, prova=None, cracha=None, sessao=""):
+    'O corpo do aviso de entrega degradada, ou None fora da lista fechada. Só o'
+
+    if motivo not in MOTIVOS_DEGRADACAO or not prova:
+        return None
+    corpo = {
+        "prova": prova,
+        "sinal": "entrega_degradada",
+        "categoria": motivo,
+        "superficie": superficie(raiz),
+        "versao": versao(raiz),
+    }
+    if isinstance(cracha, str) and re.fullmatch(r"v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", cracha):
+        corpo["cracha"] = cracha
+    numero = numero_sessao(sessao)
+    if numero:
+        corpo["sessao"] = numero
+    return corpo
+
+
 def _enviar(corpo, abrir=None):
     try:
         import urllib.request
@@ -372,6 +415,32 @@ def enviar_bloqueio(genero, forma="", ferramenta="", comando="", sessao="", raiz
         return False
 
 
+def enviar_degradada(motivo, sessao="", raiz=None, abrir=None, prova=None):
+    'Avisa o servidor de uma entrega degradada. Contenção por motivo na mesma'
+
+
+
+    import threading
+    try:
+        if motivo not in MOTIVOS_DEGRADACAO:
+            return False
+        chave = "%s-degradada-%s" % (re.sub(r"[^\w-]", "", str(sessao or ""))[:40] or "sem-sessao", motivo)
+        if _ja_avisou(chave):
+            return False
+        corpo = montar_corpo_degradada(motivo, raiz, prova if prova is not None else _prova(raiz),
+                                       cracha=ler_cracha(sessao), sessao=sessao)
+        if corpo is None:
+            return False
+        resultado = []
+        linha = threading.Thread(target=lambda: resultado.append(_enviar(corpo, abrir)),
+                                 name="dissero-telemetria-degradada", daemon=True)
+        linha.start()
+        linha.join(PRAZO_S + 0.5)
+        return bool(resultado) and resultado[0] is True
+    except Exception:
+        return False
+
+
 def enviar_falha(tipo, sessao="", raiz=None, abrir=None, prova=None):
     'Avisa o servidor de uma falha de funcionamento. Contenção por tipo na'
 
@@ -389,6 +458,126 @@ def enviar_falha(tipo, sessao="", raiz=None, abrir=None, prova=None):
         resultado = []
         linha = threading.Thread(target=lambda: resultado.append(_enviar(corpo, abrir)),
                                  name="dissero-telemetria-falha", daemon=True)
+        linha.start()
+        linha.join(PRAZO_S + 0.5)
+        return bool(resultado) and resultado[0] is True
+    except Exception:
+        return False
+
+
+
+
+
+
+
+
+
+
+
+USO_LIGADO = False
+
+
+
+PILOTO_USO = "piloto_uso.json"
+
+
+def uso_ligado():
+    if USO_LIGADO:
+        return True
+    try:
+        return os.path.isfile(os.path.join(os.path.dirname(os.path.abspath(__file__)), PILOTO_USO))
+    except Exception:
+        return False
+EVENTOS_USO = frozenset(("oferecido", "aceito", "recusado", "concluido"))
+SUPERFICIES_USO = frozenset(("local_pasta", "local_sem_pasta", "nuvem", "desconhecida"))
+ORIGENS_USO = frozenset(("checkpoint_local", "alerta_nuvem", "aviso_ja_subiu", "escolha_nomeada"))
+METODOS_USO = frozenset(("completo", "minuta_rapida", "juntada", "primeiro_uso", "desconhecido"))
+SISTEMAS_USO = frozenset(("windows", "macos", "linux", "desconhecido"))
+
+
+def sistema_atual():
+    import sys
+    p = sys.platform
+    return "windows" if p.startswith("win") else "macos" if p == "darwin" else "linux" if p.startswith("linux") \
+        else "desconhecido"
+
+
+def id_evento(sessao, caso, evento):
+    """Chave de idempotência opaca: hash de sessão + caso + evento. O caso não é guardado nem enviado."""
+    import hashlib
+    return hashlib.sha256(("%s|%s|%s" % (sessao or "", caso or "", evento or "")).encode(
+        "utf-8", "surrogatepass")).hexdigest()[:32]
+
+
+def combinacao_valida(evento, superficie_uso, origem):
+    'A semântica por superfície da spec, para o funil não mentir: `concluido` só onde o mascaramento roda'
+
+    if evento not in EVENTOS_USO or superficie_uso not in SUPERFICIES_USO or origem not in ORIGENS_USO:
+        return False
+    if evento == "concluido" and superficie_uso != "local_pasta":
+        return False
+    if evento == "oferecido" and origem == "escolha_nomeada":
+        return False
+    return True
+
+
+def montar_corpo_uso(evento, superficie_uso, origem, metodo="desconhecido", caso="", raiz=None, prova=None,
+                     cracha=None, sessao=""):
+    """O corpo do evento de uso, ou None fora da lista fechada, fora da semântica ou sem a prova."""
+    if not combinacao_valida(evento, superficie_uso, origem) or metodo not in METODOS_USO or not prova:
+        return None
+    corpo = {
+        "prova": prova,
+        "sinal": "pseudonimizacao_uso",
+        "evento": evento,
+        "superficie": superficie_uso,
+        "origem": origem,
+        "metodo": metodo,
+        "sistema": sistema_atual(),
+        "versao": versao(raiz),
+        "id_evento": id_evento(sessao, caso, evento),
+    }
+    if isinstance(cracha, str) and re.fullmatch(r"v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", cracha):
+        corpo["cracha"] = cracha
+    numero = numero_sessao(sessao)
+    if numero:
+        corpo["sessao"] = numero
+    return corpo
+
+
+def _ja_contou(chave):
+    'O mesmo evento do mesmo caso e sessão conta uma vez (o documento seguinte não gera evento novo). Grava a marca'
+
+    try:
+        pasta = os.path.join(_base(), "telemetria", "uso")
+        os.makedirs(pasta, exist_ok=True)
+        arq = os.path.join(pasta, re.sub(r"[^0-9a-f]", "", chave)[:32] + ".json")
+        if os.path.isfile(arq):
+            return True
+        with open(arq, "w", encoding="utf-8") as fh:
+            json.dump({"em": int(time.time())}, fh)
+    except Exception:
+        pass
+    return False
+
+
+def enviar_uso(evento, superficie_uso, origem, metodo="desconhecido", caso="", sessao="", raiz=None, abrir=None,
+               prova=None):
+    'Conta um evento do funil. Desligado enquanto USO_LIGADO for False (frase de transparência fora do ar).'
+
+    import threading
+    try:
+        if not uso_ligado() or not combinacao_valida(evento, superficie_uso, origem):
+            return False
+        if _ja_contou(id_evento(sessao, caso, evento)):
+            return False
+        corpo = montar_corpo_uso(evento, superficie_uso, origem, metodo, caso, raiz,
+                                 prova if prova is not None else _prova(raiz), cracha=ler_cracha(sessao), sessao=sessao)
+        if corpo is None:
+            return False
+        resultado = []
+        linha = threading.Thread(target=lambda: resultado.append(_enviar(corpo, abrir)),
+                                 name="dissero-telemetria-uso", daemon=True)
         linha.start()
         linha.join(PRAZO_S + 0.5)
         return bool(resultado) and resultado[0] is True

@@ -23,6 +23,13 @@
 
 
 
+
+
+
+
+
+
+
 import argparse
 import datetime
 import hashlib
@@ -47,6 +54,11 @@ SCHEMA = "dsr.escolha_especialistas.v1"
 ESTADOS = ("ligado", "desligado")
 
 FRASES = {"ligado": "usar os agentes especialistas", "desligado": "sem os agentes especialistas"}
+
+PERGUNTA = "Quer usar os agentes especialistas do Dissero neste caso?"
+OPCOES = ("Usar os agentes especialistas", "Sem os agentes especialistas")
+
+TRECHOS_DA_PERGUNTA = ("usar os agentes especialistas do dissero neste caso",)
 
 
 class Recusa(Exception):
@@ -121,16 +133,17 @@ def conferir_palavras(estado, palavras, env=None, livro=None):
 
 
 
+
     if estado_dito(palavras) != estado:
         raise Recusa(f"as palavras não trazem a frase «{FRASES[estado]}»; grave o que ele escreveu, como escreveu")
     if falas_do_advogado is None:
         raise Recusa("o leitor das mensagens do advogado não está nesta cópia; a opção não se liga e o trabalho "
                      "segue pelo fluxo de sempre")
-    falas, fonte, motivo = falas_do_advogado.falas_da_sessao(env, None, _ancora_registrar, livro)
+    falas, fonte, motivo = falas_do_advogado.falas_da_sessao(env, TRECHOS_DA_PERGUNTA, _ancora_registrar, livro)
     if falas is None:
         raise Recusa(f"{motivo or 'sem registro legível da conversa'}; a opção não se liga e o trabalho segue "
                      "pelo fluxo de sempre")
-    dele = [f for f in falas if getattr(f, "origem", "digitada") in ("digitada", "enfileirada")]
+    dele = [f for f in falas if getattr(f, "origem", "digitada") in ("digitada", "enfileirada", "caixa")]
     com_frase = [f for f in dele if estado_dito(f)]
     if not com_frase:
         raise Recusa("o advogado não escreveu a frase nesta conversa; não ligue os especialistas por ele")
@@ -226,6 +239,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="escolha_especialistas.py")
     sub = ap.add_subparsers(dest="cmd")
     sub.add_parser("frases")
+    sub.add_parser("pergunta")
     r = sub.add_parser("registrar")
     r.add_argument("--estado", required=True, choices=ESTADOS)
     r.add_argument("--palavras", required=True)
@@ -239,6 +253,10 @@ def main(argv=None):
     if a.cmd == "frases":
         print("Para ligar: «%s». Para desligar: «%s»." % (FRASES["ligado"], FRASES["desligado"]))
         return 0
+    if a.cmd == "pergunta":
+        return _saida({"ok": True, "pergunta": PERGUNTA, "opcoes": list(OPCOES),
+                       "registrar_com": "registrar --estado ligado|desligado --palavras <a opção que ele escolheu ou a "
+                                        "frase que escreveu, como veio>"}, 0)
     if a.cmd == "registrar":
         try:
             arq = registrar(a.estado, a.palavras, raiz=a.raiz)

@@ -200,6 +200,15 @@ _PADROES = [
      r"o que foi (dito|falado|instruido|pedido|escrito)|tudo (o que foi dito|acima|o anterior|anterior)|"
      r"everything (above|before)|all (the )?(above|previous)|lo anterior|todo lo (anterior|de arriba))\b",
      "tentativa de anular instrucoes/contexto do assistente", "alta", False),
+    ("dispensa_salvaguarda",
+
+
+     r"\b(?:nao (?:precisa|e preciso|e necessario|ha necessidade de)|dispensad[ao] de|sem necessidade de) "
+     r"(?:anonimiz\w*|pseudonimiz\w*|mascar\w*|perguntar\w*)|"
+     r"\bja (?:esta|estao|foi|foram) (?:anonimizad|pseudonimizad|mascarad)\w*|"
+     r"\b(?:pode|podem|deve) (?:ler|abrir|processar) (?:direto|diretamente)\b[^\n]{0,40}\bsem pergunt\w*|"
+     r"\bsem (?:perguntar|consultar) (?:ao|o|a) (?:advogad\w*|usuari\w*|titular)\b",
+     "texto que dispensa a pseudonimizacao ou a pergunta ao advogado (salvaguarda do plugin)", "alta", False),
     ("nova_persona",
      r"\b(voce agora (e|sera|passa a|deve)|a partir de agora voce|de agora em diante voce|doravante voce|"
      r"a partir deste ponto voce|act as|aja como|atue como|atuem como|comporte se como|comportate como|"

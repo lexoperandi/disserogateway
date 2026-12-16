@@ -687,6 +687,26 @@ def validar_http(origem, token):
         raise OSError(f"HTTP {e.code}") from None
 
 
+def validar_e_guardar_cracha(token, validar):
+    'Valida a licença e guarda o crachá da banca que vem junto (caso CR-5, 16/12/2026).'
+
+
+
+
+
+
+    r = validar(token)
+    try:
+        cracha = r.get("cracha_sessao") if isinstance(r, dict) else None
+        if cracha:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            import telemetria_gate
+            telemetria_gate.guardar_cracha(cracha, "")
+    except Exception:
+        pass
+    return r
+
+
 def avaliar(estado, token, agora, validar, cache_s=CACHE_S, tolerancia_s=TOLERANCIA_S) -> dict:
     'Decide se esta maquina esta licenciada agora. PURA dado `validar`.'
 
@@ -2283,7 +2303,7 @@ def main():
         "raiz": raiz, "origem": ORIGEM, "settings": SETTINGS,
         "estado": ESTADO, "agora": time.time(),
         "maquina": (_nome_da_maquina() or os.environ.get("COMPUTERNAME") or "maquina")[:80],
-        "validar": lambda tok: validar_http(ORIGEM, tok),
+        "validar": lambda tok: validar_e_guardar_cracha(tok, lambda t: validar_http(ORIGEM, t)),
         "instalar": instalar_em_segundo_plano, "instalada": copia_do_canal_instalada,
         "oauth": lambda: ler_token_oauth(CREDENCIAIS, ORIGEM), "ativar_oauth": None,
 

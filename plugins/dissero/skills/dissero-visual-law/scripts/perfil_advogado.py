@@ -3410,6 +3410,130 @@ def gravar_identidade(pacote, destino=None, escritorio=None):
     return n
 
 
+
+
+
+
+
+
+
+TETO_PACOTE_BASE64 = 800 * 1024
+_EXT_EXECUTAVEL = (".py", ".pyw", ".sh", ".bash", ".zsh", ".ps1", ".psm1", ".bat", ".cmd", ".exe", ".dll", ".js",
+                   ".mjs", ".cjs", ".vbs", ".jar", ".so", ".dylib", ".com", ".scr", ".msi", ".app")
+
+
+def _ler_base64(fonte):
+    import base64 as _b64
+    if fonte == "-":
+        bruto = sys.stdin.buffer.read(4 * TETO_PACOTE_BASE64)
+    else:
+        with open(fonte, "rb") as fh:
+            bruto = fh.read(4 * TETO_PACOTE_BASE64)
+    try:
+        texto = re.sub(rb"\s+", b"", bruto)
+        dados = _b64.b64decode(texto, validate=True)
+    except (ValueError, TypeError):
+        raise PerfilError("ETAPA ABRIR — o arquivo não é base64 válido; chame perfil_do_advogado(parte=\"identidade\") "
+                          "de novo e grave a resposta tal e qual num arquivo")
+    if len(dados) > TETO_PACOTE_BASE64:
+        raise PerfilError("ETAPA ABRIR — o pacote de timbrado decodificado passa de 800 KiB; nada foi gravado")
+    return dados
+
+
+def _conferir_zip_base64(dados):
+    """Recusa, antes de gravar qualquer byte, o que o pacote de timbrado nunca traz."""
+    import stat as _stat
+    try:
+        z = zipfile.ZipFile(io.BytesIO(dados))
+        entradas = _entradas_zip(z)
+    except zipfile.BadZipFile:
+        raise PerfilError("ETAPA ABRIR — o pacote de timbrado não é um zip válido; nada foi gravado")
+    total = 0
+    for nome, info in entradas:
+        modo = (info.external_attr >> 16) & 0xFFFF
+        if nome.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:", nome) or ".." in re.split(r"[\\/]", nome):
+            raise PerfilError(f"ETAPA ABRIR — o pacote de timbrado tem um caminho fora da pasta: {nome}; nada foi gravado")
+        if _stat.S_ISLNK(modo):
+            raise PerfilError(f"ETAPA ABRIR — o pacote de timbrado tem um link simbólico: {nome}; nada foi gravado")
+        if nome.lower().endswith(_EXT_EXECUTAVEL) or (modo & 0o111):
+            raise PerfilError(f"ETAPA ABRIR — o pacote de timbrado tem um arquivo executável: {nome}; nada foi gravado")
+        total += max(0, int(info.file_size or 0))
+        if total > TETO_PACOTE_BASE64:
+            raise PerfilError("ETAPA ABRIR — o pacote de timbrado descomprimido passa de 800 KiB; nada foi gravado")
+        if not _RX_ENTRADA_IDENTIDADE.fullmatch(nome):
+            raise PerfilError(f"ETAPA ABRIR — o pacote de timbrado tem um arquivo inesperado: {nome}; nada foi gravado")
+    return z, entradas
+
+
+def gravar_identidade_base64(fonte, escritorio=None):
+    """Grava o pacote de timbrado que veio em base64 (arquivo ou `-`). Devolve `(n, hash_curto, ja_gravado)`."""
+    import tempfile
+    import uuid
+    dados = _ler_base64(fonte)
+    z, entradas = _conferir_zip_base64(dados)
+    escritorio = escritorio or ID_PRINCIPAL
+    destino = _dir_do_escritorio(escritorio)
+    novo = {}
+    for nome, info in entradas:
+        rel = nome[len("word/"):] if nome.startswith("word/") else nome
+        novo[rel] = hashlib.sha256(z.read(info)).hexdigest()
+    atual = _manifesto_do_pacote(destino) if os.path.isdir(destino) else None
+    if atual and atual == novo and conferir_pacote_identidade(destino)[0] == "integro" \
+            and troca_de_dono_do_timbrado(destino, escritorio) is None:
+        return len(novo), sha_manifesto_identidade(destino)[:12], True
+    pai = os.path.dirname(destino) or "."
+    os.makedirs(pai, exist_ok=True)
+    temp = tempfile.mkdtemp(prefix=".identidade-nova-", dir=pai)
+    velho = None
+    try:
+        n = gravar_identidade(dados, destino=os.path.join(temp, "p"), escritorio=escritorio)
+        if os.path.isdir(destino):
+            velho = destino + ".antigo-" + uuid.uuid4().hex[:8]
+            os.replace(destino, velho)
+        os.replace(os.path.join(temp, "p"), destino)
+    except BaseException:
+        if velho and not os.path.isdir(destino):
+            os.replace(velho, destino)
+            velho = None
+        raise
+    finally:
+        shutil.rmtree(temp, ignore_errors=True)
+        if velho:
+            shutil.rmtree(velho, ignore_errors=True)
+    return n, sha_manifesto_identidade(destino)[:12], False
+
+
+def estado_identidade_local(escritorio=None):
+    '`(estado, hash_curto)` do pacote de timbrado desta máquina, sem efeito colateral: `gravado`, `ausente`'
+
+    d = _dir_do_escritorio(escritorio or ID_PRINCIPAL)
+    if not os.path.isdir(d) or not _partes_gravadas(d):
+        return "ausente", ""
+    estado, _detalhe = conferir_pacote_identidade(d)
+    if estado != "integro":
+        return "invalido", ""
+    return "gravado", sha_manifesto_identidade(d)[:12]
+
+
+def registrar_degradada(motivo, sessao=""):
+    'Manda o sinal de entrega degradada (lista fechada, sem conteúdo) pelo emissor do gate. Melhor esforço:'
+
+
+    try:
+        import importlib.util
+        raiz = (os.environ.get("CLAUDE_PLUGIN_ROOT") or os.environ.get("CODEX_PLUGIN_ROOT")
+                or os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))))
+        arq = os.path.join(raiz, "hooks", "telemetria_gate.py")
+        if not os.path.isfile(arq):
+            return False
+        spec = importlib.util.spec_from_file_location("_telemetria_degradada", arq)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return bool(mod.enviar_degradada(motivo, sessao=sessao, raiz=raiz))
+    except Exception:
+        return False
+
+
 def estado_da_identidade(perfil, escritorio=None):
     'O pacote de identidade que o perfil exige está aqui, íntegro e é deste advogado?'
 
@@ -3781,6 +3905,13 @@ def main(argv=None):
                     help="grava o perfil que `perfil_do_advogado` devolveu ('-' lê stdin)")
     ap.add_argument("--gravar-identidade", metavar="ZIP_OU_ENDERECO",
                     help="extrai o pacote de timbrado próprio de um .zip ou do endereço que o servidor devolveu")
+    ap.add_argument("--gravar-identidade-base64", metavar="ARQUIVO",
+                    help="grava o pacote de timbrado que o servidor devolveu em base64, lido de ARQUIVO ('-' lê "
+                         "stdin); nunca pelo argumento")
+    ap.add_argument("--estado-identidade", action="store_true",
+                    help="imprime gravado/ausente/invalido e o hash curto do pacote de timbrado, sem mudar nada")
+    ap.add_argument("--registrar-degradada", metavar="MOTIVO",
+                    help="avisa a Lex de uma entrega degradada (motivo da lista fechada, sem conteúdo)")
     ap.add_argument("--escritorio", metavar="ID", default=None,
                     help="com --gravar-identidade, o escritório dono do pacote (padrão: o do "
                          "endereço; zip local: o principal)")
@@ -3836,6 +3967,27 @@ def main(argv=None):
             print(f"ERRO: {e}")
             return 1
         print(json.dumps(status(), ensure_ascii=False, indent=2))
+        return 0
+
+    if a.estado_identidade:
+        estado, curto = estado_identidade_local(a.escritorio)
+        print(f"{estado} {curto}".strip())
+        return 0
+
+    if a.registrar_degradada:
+        enviado = registrar_degradada(a.registrar_degradada.strip())
+        print("sinal enviado" if enviado else "sinal não enviado (motivo fora da lista, contenção da sessão ou sem "
+              "rede); a pendência ao advogado continua obrigatória")
+        return 0
+
+    if a.gravar_identidade_base64:
+        try:
+            n, curto, ja = gravar_identidade_base64(a.gravar_identidade_base64, escritorio=a.escritorio)
+        except (PerfilError, OSError, UnicodeDecodeError) as e:
+            print(f"ERRO: {e}")
+            return 1
+        print(f"já gravado ({n} arquivos, manifesto {curto})" if ja
+              else f"pacote gravado ({n} arquivos, manifesto {curto})")
         return 0
 
     if a.gravar_identidade:
