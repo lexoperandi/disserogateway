@@ -1,0 +1,104 @@
+# Backup de CI (reserva dormente) — ver docs/ci-backup.md.
+# Só workflow_dispatch: nunca roda em push/PR enquanto for reserva.
+# Este repo não tem Worker nem deploy automatizado: a reserva é só
+# verificação do catálogo de distribuição, sem segredo e sem publicação.
+name: CI backup (verificação)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-backup-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verificacao:
+    name: Verificação do catálogo
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      # Verificação real já existente neste repo (mesma do workflow
+      # "Conferir domínios", ativo em push/PR): política de domínios.
+      - name: Conferir domínios
+        run: node .dominios/verificar.mjs
+
+      # Integridade do catálogo público: manifestos JSON válidos,
+      # versão do marketplace igual à do plugin e fileset.json
+      # correspondendo exatamente aos arquivos de plugins/dissero/.
+      # Não executa código do plugin (hooks/skills são arquivos
+      # gerados da distribuição; a suíte deles vive na origem).
+      - name: Conferir manifestos e fileset
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+
+          erros = []
+
+          def carregar(caminho):
+              try:
+                  with open(caminho, encoding="utf-8") as f:
+                      return json.load(f)
+              except Exception as exc:  # JSON inválido ou arquivo ausente
+                  erros.append(f"{caminho}: {exc}")
+                  return None
+
+          manifestos = [
+              ".claude-plugin/marketplace.json",
+              ".dominios/politica.json",
+              "plugins/dissero/.claude-plugin/casca.json",
+              "plugins/dissero/.claude-plugin/fileset.json",
+              "plugins/dissero/.claude-plugin/plugin.json",
+              "plugins/dissero/.mcp.json",
+              "plugins/dissero/hooks/hooks.json",
+          ]
+          dados = {c: carregar(c) for c in manifestos}
+
+          marketplace = dados[".claude-plugin/marketplace.json"] or {}
+          plugin = dados["plugins/dissero/.claude-plugin/plugin.json"] or {}
+          entradas = marketplace.get("plugins") or []
+          if len(entradas) != 1:
+              erros.append(f"marketplace.json: esperada 1 entrada de plugin, achei {len(entradas)}")
+          else:
+              entrada = entradas[0]
+              if entrada.get("version") != plugin.get("version"):
+                  erros.append(
+                      "versão divergente: marketplace "
+                      f"{entrada.get('version')!r} != plugin {plugin.get('version')!r}"
+                  )
+              fonte = (entrada.get("source") or "").removeprefix("./")
+              if fonte != "plugins/dissero" or not os.path.isdir(fonte):
+                  erros.append(f"marketplace.json: source inesperado {entrada.get('source')!r}")
+
+          fileset = dados["plugins/dissero/.claude-plugin/fileset.json"]
+          if isinstance(fileset, list):
+              declarados = set(fileset)
+              if len(declarados) != len(fileset):
+                  erros.append("fileset.json: entradas duplicadas")
+              reais = set()
+              for raiz, _dirs, arquivos in os.walk("plugins/dissero"):
+                  for nome in arquivos:
+                      caminho = os.path.join(raiz, nome)
+                      reais.add(os.path.relpath(caminho, "plugins/dissero"))
+              for faltando in sorted(declarados - reais):
+                  erros.append(f"fileset.json declara arquivo ausente: {faltando}")
+              for extra in sorted(reais - declarados):
+                  erros.append(f"arquivo fora do fileset.json: {extra}")
+          elif fileset is not None:
+              erros.append("fileset.json: esperado uma lista de caminhos")
+
+          if erros:
+              print("Verificação do catálogo falhou:")
+              for erro in erros:
+                  print(f"- {erro}")
+              sys.exit(1)
+          print("Manifestos válidos, versão consistente e fileset íntegro.")
+          PY
