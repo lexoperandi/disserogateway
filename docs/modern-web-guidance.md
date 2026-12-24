@@ -11,9 +11,8 @@ jurídica, dependência ou requisito de instalação do plugin.
   contém a fonte e o pipeline da página, depois de confirmar essa origem. Não
   reconstrua a página a partir de HTML publicado nem presuma que este catálogo é
   seu backend. Esta adoção não atesta acesso a esse checkout ou publicação.
-- **DisseroHub**: aplicativo local independente no repositório
-  [disserohub](https://github.com/brunoflma/disserohub), com seu próprio fluxo de
-  desenvolvimento. O hub público do ecossistema não é esse aplicativo.
+- **Hub público**: central da Lex; a banca visual dentro do Dissero é o
+  ambiente visual de trabalho.
 - **Plugin e gateway**: preserve pacote, assinatura, permissões, licença e OAuth.
   Os guias web não substituem testes desses contratos.
 
