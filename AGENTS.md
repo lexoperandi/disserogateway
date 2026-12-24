@@ -1,7 +1,7 @@
 # Dissero — manutenção do canal público
 
 Leia o README antes de alterar este repositório. Este é o catálogo público de
-distribuição, não a origem confirmada do site hospedado nem do DisseroHub local.
+distribuição, não a origem confirmada do site hospedado.
 Não modifique arquivos gerados de `plugins/dissero/`, manifests, hooks, licenças,
 OAuth ou regras de acesso para aplicar uma recomendação de desenvolvimento web.
 A disponibilidade dos arquivos não concede licença.
