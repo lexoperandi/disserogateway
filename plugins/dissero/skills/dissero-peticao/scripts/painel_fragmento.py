@@ -214,6 +214,9 @@ def ler_modelo(caminho_html, light=False):
 
 
 COMO_EXIBIR = (
+    "com a banca visual aberta (banca_estado.json na pasta do caso), este fragmento e so o "
+    "registro: NAO o mostre; atualize a sala do conselho pelo comando conselho do banca_visual e "
+    "declare a exibicao pela banca (superficie banca). Sem banca: "
     "passe o CONTEUDO deste arquivo em `widget_code` (leia e cole o texto inteiro), nunca o "
     "caminho: caminho, URL ou placeholder renderizam como TEXTO CRU na tela e o painel nao "
     "aparece. AUTOTESTE: o argumento tem de comecar com '<style>'. Sem `--saida`, este script "

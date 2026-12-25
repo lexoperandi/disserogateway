@@ -122,3 +122,85 @@ def codigo(comando):
         return "`" + s + "`"
     cerca = "`" * (max(corridas) + 1)
     return cerca + " " + s + " " + cerca
+
+
+
+
+
+
+
+
+_ANSI_C_SIMPLES = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t",
+                   "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?"}
+
+
+def _ansi_c(s, k):
+    """(texto decodificado, posição depois da aspa de fecho) do «$'...'» que abre em s[k]; None se não fecha."""
+    out, k = [], k + 2
+    while k < len(s):
+        c = s[k]
+        if c == "'":
+            return "".join(out), k + 1
+        if c == "\\" and k + 1 < len(s):
+            n = s[k + 1]
+            m = re.match(r"x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|([0-7]{1,3})|c(.)", s[k + 1:])
+            if n in _ANSI_C_SIMPLES:
+                out.append(_ANSI_C_SIMPLES[n])
+                k += 2
+            elif m:
+                h = m.group(1) or m.group(2) or m.group(3)
+                try:
+                    out.append(chr(int(h, 16)) if h else chr(int(m.group(4), 8)) if m.group(4)
+                               else chr(ord(m.group(5)) & 0x1F))
+                except (ValueError, OverflowError):
+                    pass
+                k += 1 + m.end()
+            else:
+                out.append(c + n)
+                k += 2
+            continue
+        out.append(c)
+        k += 1
+    return None
+
+
+def palavra_bash(t):
+    """A palavra do shell POSIX depois da remoção de aspas e escapes do bash (o que o programa recebe)."""
+    s, out, aspa, k = str(t or ""), [], None, 0
+    while k < len(s):
+        c = s[k]
+        if aspa == "'":
+            if c == "'":
+                aspa = None
+            else:
+                out.append(c)
+            k += 1
+            continue
+        if c == "\\" and k + 1 < len(s):
+            n = s[k + 1]
+            if aspa is None or n in "\"\\$`\n":
+                if n != "\n":
+                    out.append(n)
+                k += 2
+                continue
+        if aspa is None and c == "$" and k + 1 < len(s) and s[k + 1] in "'\"":
+            if s[k + 1] == "'":
+                r = _ansi_c(s, k)
+                if r is not None:
+                    out.append(r[0])
+                    k = r[1]
+                    continue
+            else:
+                aspa, k = '"', k + 2
+                continue
+        if aspa == '"':
+            if c == '"':
+                aspa = None
+            else:
+                out.append(c)
+        elif c in "\"'":
+            aspa = c
+        else:
+            out.append(c)
+        k += 1
+    return "".join(out)

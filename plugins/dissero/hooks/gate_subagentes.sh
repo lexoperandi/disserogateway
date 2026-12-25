@@ -5,6 +5,8 @@
 # teto passa em silêncio, salvo o aviso do briefing do agente de capítulo. Fail-safe: exit 0 sempre. STDIN (evento) é herdado pelo python;
 # STDOUT (decisão) preservado.
 export PYTHONUTF8=1
+# Ambiente herdado (Aikido 69680016): variáveis que mudam o que o Python carrega não chegam ao gate.
+unset PYTHONPATH PYTHONHOME PYTHONSTARTUP PYTHONINSPECT PYTHONUSERBASE LD_PRELOAD LD_AUDIT DYLD_INSERT_LIBRARIES
 # Probe de execução real, e não `command -v`: o atalho python3 da Microsoft Store existe no
 # PATH e sai sem rodar. Stdin isolado para o probe não consumir o evento.
 # Python 3.9 ou superior (o /usr/bin/python3 do macOS é o 3.9); aberto pelo macOS sem o PATH do
@@ -15,6 +17,10 @@ export PYTHONUTF8=1
 # hook paga duas vezes, na sonda e na execução. Ele fica como último recurso, nunca excluído.
 # A pasta de cada candidato sai de um laço sobre o PATH só com builtins: `$(command -v ...)` abriria
 # um subshell por candidato, e numa máquina com criação de processo lenta cada um custa meio segundo.
+# CAMINHO RÁPIDO (21/12/2026): fora de sessão ou caso do Dissero este hook não tem o que dizer, e não sobe o Python.
+IFS= read -r -d '' EV || :
+_ER="${BASH_SOURCE[0]%/*}/_escopo_rapido.sh"
+if [ -f "$_ER" ]; then . "$_ER"; _dsr_escopo "$EV"; [ -n "$_DENTRO$_USO" ] || exit 0; fi
 _PYW() { _W=""; case "$1" in */*) _W="$1"; return ;; esac; local IFS=:; for _d in $PATH; do if [ -x "$_d/$1" ] || [ -x "$_d/$1.exe" ]; then _W="$_d/$1"; return; fi; done; }
 # Sonda com memória (16/11/2026): o interpretador que passou na sonda e o executável real dele
 # (sys.executable) ficam em ~/.dissero/python_ok; enquanto o atalho for o mesmo e o registro for mais
@@ -28,5 +34,5 @@ PY=""; for _v in 1 2; do for _c in python3 python "py -3" /opt/homebrew/bin/pyth
 [ -z "$PY" ] && exit 0
 # RAIZ em cascata: CLAUDE_PLUGIN_ROOT, CODEX_PLUGIN_ROOT, pai do wrapper.
 RAIZ="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-$(dirname "$(dirname "$0")")}}"
-$PY "$RAIZ/hooks/gate_subagentes.py" 2>/dev/null
+$PY "$RAIZ/hooks/gate_subagentes.py" <<<"$EV" 2>/dev/null
 exit 0

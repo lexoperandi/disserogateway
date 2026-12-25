@@ -263,7 +263,13 @@ M_PREPARO = ("[Dissero · detecção] Preparo/custas no pedido: use "
              "cabeça. Ele monta a memória condicional (custas + porte + depósito) e NÃO "
              "traz valor embutido: tabela e guia vêm do tribunal competente, e o que "
              "faltar sai declarado como pendência, nunca estimado.")
-M_COMPARAR = ("[Dissero · detecção] Conferência de cálculo alheio no pedido: use "
+M_AUDITAR = ("[Dissero · detecção] Cálculo da outra parte ou arquivo do PJe-Calc no pedido: cenário 33. Acione "
+             "dissero-orquestrador e use `scripts/auditar_calculo_alheio.py`, pelos comandos de "
+             "`references/motores-e-fontes.md`, «Como rodar o auditor». O arquivo `.PJC` entra com `--pjc` e só se lê por "
+             "ele: não se abre, não se descompacta e não passa pela ingestão. Planilha ou laudo em outro formato entra "
+             "transcrito, com `--arquivo`. O auditor aponta o que não fecha e o que merece conferência; não recalcula as "
+             "verbas, e quem conclui é o advogado.")
+M_COMPARAR = ("[Dissero · detecção] Comparação de memórias de cálculo no pedido: use "
               "`skills/dissero-peticao/scripts/comparar_calculos.py`. Ele põe as memórias lado "
               "a lado em Decimal e casa rubrica só por identificador DECLARADO — o que não "
               "casar sai como divergência, não como zero. Auditar de cabeça é onde a "
@@ -313,6 +319,35 @@ FERRAMENTAS = (
                 r"dividir[^.]{0,25}(pdf|autos)|fronteira d\w+ peca|"
                 r"quebrar[^.]{0,20}(autos|pdf) em pecas"), M_FRONTEIRA),
 )
+
+
+
+
+_DA_PARTE = (r"(?:outra parte|partes? (?:contrarias?|adversas?)|reclamantes?|reclamad[ao]s?|exequentes?|executad[ao]s?|"
+             r"perit[ao])\b")
+RX_PJC = re.compile(r"\.pjc\b|\bpje[ -]?calc\b")
+_PJC_SOLTO = re.compile(r"\bpjc\b")
+_AO_LADO_DO_PJC = re.compile(r"\b(?:arquivo|calculos?|contas?|liquidacao|" + _DA_PARTE + r")")
+RX_CALCULO_ALHEIO = re.compile(
+    r"\b(?:calculos?|memorias? de calculo|planilhas?|contas?|liquidacao)\b(?:(?!prazo)[^.?!\n]){0,30}?\b" + _DA_PARTE)
+_CONFERE = re.compile(r"\b(?:confer|confir|audit|verific|chec|impugn|refut|contest|analis|examin|revis|fech|bate|cert[oa]|errad|corret)")
+RX_ESSE_CALCULO = re.compile(r"\b(?:confer|audit|verific)\w*\s+(?:ess[ea]|est[ea]|aquel[ea])s?\s+calculos?\b(?![^.?!\n]{0,15}\bprazo)")
+RX_LADO_A_LADO = re.compile(r"\bcompar|\blado a lado\b|\bduas (?:memorias|planilhas|contas)\b|\bdivergenc")
+
+
+def auditoria_de_calculo(prompt):
+    """"clara" (arquivo do PJe-Calc, ou cálculo da outra parte a conferir), "provavel" («confere esse cálculo») ou ""."""
+    p = normalizar(prompt)
+    if RX_META.search(p):
+        return ""
+    if RX_PJC.search(p) or _PJC_SOLTO.search(p) and _AO_LADO_DO_PJC.search(p):
+        return "clara"
+    if RX_LADO_A_LADO.search(p):
+        return ""
+    if RX_CALCULO_ALHEIO.search(p) and _CONFERE.search(p):
+        return "clara"
+    return "provavel" if RX_ESSE_CALCULO.search(p) else ""
+
 
 
 RX_VISUAL = _rx(
@@ -799,8 +834,92 @@ def _escolha_da_sessao(sid, cwd=None):
         return None
 
 
+
+
+
+
+
+def _pasta_avisos():
+    base = os.environ.get("DSR_CASO_BASE") or os.path.join(os.path.expanduser("~"), ".dissero")
+    return os.path.join(base, "anonimizacao", "avisos")
+
+
+def _sid_limpo(sid):
+    return re.sub(r"[^A-Za-z0-9_-]", "", str(sid or ""))[:80]
+
+
+def _caso_do_aviso(cwd, sid):
+    """Hash opaco do caso aberto (ou da pasta de trabalho), o mesmo do registro da escolha; "" sem como saber."""
+    try:
+        import hashlib
+        raiz = None
+        try:
+            import caso_raiz
+            raiz, _o = caso_raiz.resolver(cwd, sid)
+        except Exception:
+            raiz = None
+        return hashlib.sha256(os.path.normcase(os.path.realpath(str(raiz or cwd or os.getcwd()))).encode(
+            "utf-8", "surrogatepass")).hexdigest()[:16]
+    except Exception:
+        return ""
+
+
+def _ler_avisos(sid):
+    try:
+        with open(os.path.join(_pasta_avisos(), sid + ".json"), encoding="utf-8") as fh:
+            d = json.load(fh)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def _contar_aviso(sid, cwd, momento):
+    'Quantas vezes o aviso desta sessão, caso e momento JÁ tinha saído antes desta (0 = primeira). Grava a'
+
+    sid = _sid_limpo(sid)
+    if not sid:
+        return 0
+    try:
+        avisos = _ler_avisos(sid)
+        chave = "%s:%s" % (_caso_do_aviso(cwd, sid) or "sem-caso", momento)
+        antes = avisos.get(chave) if isinstance(avisos.get(chave), int) else 0
+        avisos[chave] = antes + 1
+        pasta = _pasta_avisos()
+        os.makedirs(pasta, exist_ok=True)
+        with open(os.path.join(pasta, sid + ".json"), "w", encoding="utf-8") as fh:
+            json.dump(avisos, fh)
+        return antes
+    except Exception:
+        return 0
+
+
+def repeticoes_do_aviso(sid):
+    """Quantas vezes o aviso de nuvem seria repetido nesta sessão (todas as chaves, além da primeira de cada)."""
+    sid = _sid_limpo(sid)
+    if not sid:
+        return 0
+    return sum(max(0, n - 1) for n in _ler_avisos(sid).values() if isinstance(n, int))
+
+
+def _lembrete_curto(momento):
+    return ("[Dissero · pseudonimização, nuvem] O aviso de documento na nuvem já foi entregue nesta sessão, com o "
+            "texto aprovado e as opções; não o repita. Se o advogado ainda não escolheu, retome só a escolha pendente, "
+            "com as opções em lista, e grave a resposta dele com `escolha_anonimizacao.py sessao --escolha "
+            "seguir_ciente|migrar --momento %s --session-id <id> --palavras <o que ele respondeu>`; se já escolheu, "
+            "siga a escolha. %s" % (momento, FRASE_MARCADOR))
+
+
+def _telemetria_da_repeticao(sid):
+    try:
+        import telemetria_gate
+        telemetria_gate.enviar_repeticao(repeticoes_do_aviso(sid), sessao=str(sid or ""))
+    except Exception:
+        pass
+
+
 def alerta_de_nuvem(prompt, cwd, sid=None):
-    """O lembrete com o texto aprovado (1, 2 ou 4), ou "" fora da nuvem ou sem pedido de documento."""
+    'O lembrete com o texto aprovado (1, 2 ou 4), ou "" fora da nuvem ou sem pedido de documento. O texto 1 ou 2'
+
     if _TP is None or not _em_nuvem(cwd):
         return ""
     p = normalizar(prompt)
@@ -813,6 +932,9 @@ def alerta_de_nuvem(prompt, cwd, sid=None):
         texto, momento = _TP.com_opcoes(_TP.TEXTO_2, _TP.OPCOES_2), "ja_subiu"
     else:
         texto, momento = _TP.com_opcoes(_TP.TEXTO_1, _TP.OPCOES_1), "antes_da_juntada"
+    if _contar_aviso(sid, cwd, momento) > 0:
+        _telemetria_da_repeticao(sid)
+        return _lembrete_curto(momento)
     return ("[Dissero · pseudonimização, nuvem] Esta sessão roda na nuvem (Cowork, com ou sem pasta conectada, inclusive o Cowork remoto do claude.ai): "
             "não há pseudonimização antes da leitura. ANTES de pedir, abrir ou analisar o documento, mostre ao advogado "
             "o texto abaixo, LITERAL, com as opções em lista (caixa de perguntas onde houver), e grave a escolha dele com "
@@ -859,7 +981,9 @@ def montar_contexto(prompt, em_nuvem=None):
     ctx = classificar(prompt)
     if ctx:
         partes.append(ctx)
-    if DOC_RX.search(prompt or "") or RX_PEDIDO_DOC.search(normalizar(prompt)):
+    auditoria = auditoria_de_calculo(prompt)
+    if DOC_RX.search(prompt or "") or RX_PEDIDO_DOC.search(normalizar(prompt)) and not (
+            auditoria and RX_PJC.search(normalizar(prompt)) or auditoria and _PJC_SOLTO.search(normalizar(prompt))):
 
         partes.append(M_DOC_REMOTO if (superficie_remota() if em_nuvem is None else em_nuvem) else M_DOC)
 
@@ -871,7 +995,9 @@ def montar_contexto(prompt, em_nuvem=None):
 
 
 
-    if not RX_META.search(p):
+    if auditoria:
+        partes.append(M_AUDITAR)
+    elif not RX_META.search(p):
         for rx, msg in FERRAMENTAS:
             if rx.search(p):
                 partes.append(msg)
@@ -890,11 +1016,17 @@ def montar_contexto(prompt, em_nuvem=None):
 
 
 
-_MARCAS_DO_HARNESS = ("task-notification", "agent-message", "cross-session-message")
+
+
+_MARCAS_DO_HARNESS = ("task-notification", "agent-message", "cross-session-message", "system-reminder",
+                      "side-sessions-event", "ci-monitor-event", "local-command-stdout", "local-command-stderr",
+                      "local-command-caveat", "bash-stdout", "bash-stderr", "bash-input", "ide_opened_file", "ide_selection",
+                      "previous_session_context", "user-prompt-submit-hook", "teammate-message", "tools-used-before-summary")
 _INVOLUCRO_DO_HARNESS = re.compile(
     r"<\\?~?task-notification>.*?<(?:\\?~?/|/\\?~?)task-notification>"
+    r"|<(" + "|".join(_MARCAS_DO_HARNESS[3:]) + r")\b(?:[^>]{0,500}[^>/])?>(?:(?!<\1\b).)*?</\1>"
     r"|(?:Another Claude session sent a message:[ \t]*\r?\n)?"
-    r"<\\?~?(agent-message|cross-session-message)\b[^>]*>.*?<(?:\\?~?/|/\\?~?)\1>"
+    r"<\\?~?(agent-message|cross-session-message)\b[^>]*>.*?<(?:\\?~?/|/\\?~?)\2>"
     r"(?:\s*(?:That \"other Claude session\"|This came from another Claude session|That message came from)"
     r".{0,1500}?permission laundering\.)?",
     re.S)
@@ -904,7 +1036,106 @@ def sem_involucro_do_harness(prompt):
     """O prompt sem os trechos montados pelo harness; sem nenhuma das marcas, volta idêntico."""
     if not prompt or not any(m in prompt for m in _MARCAS_DO_HARNESS):
         return prompt
-    return _INVOLUCRO_DO_HARNESS.sub("\n", prompt).strip()
+
+    fim = max((m.end() for m in re.finditer(r"<(?:\\?~?/|/\\?~?)[\w-]+>", prompt)), default=0) + 2000
+    return (_INVOLUCRO_DO_HARNESS.sub("\n", prompt[:fim]) + prompt[fim:]).strip()
+
+
+
+
+FORTE_RX = re.compile(
+    r"\b(?:peticao|peticoes|peticionar|contestacao|contestacoes|replica a contestacao|apelacao|apelar|agravo|embargos|"
+    r"mandado de seguranca|habeas corpus|reclamacao trabalhista|contrarrazoes|impugnacao|alegacoes finais|memoriais|"
+    r"juiz|juiza|juizo|juizado|tribunal|desembargador\w*|sentenca|acordao|autos|reu|re revel|advogad\w+|oab|juridic\w+|"
+    r"judicia(?:l|is)|jurisprudencia|sumula|stj|stf|tst|trt|trf|tj[a-z]{2}|intimacao|intimad\w+|audiencia|liminar|"
+    r"tutela (?:de|antecipada|provisoria)|procuracao|honorarios|sucumbencia|usucapiao|inventario|partilha|divorcio|"
+    r"pensao alimenticia|alimentos|guarda (?:compartilhada|d[oa]s? filh)|despejo|penhora|execucao (?:fiscal|penal|de titulo)|"
+    r"denuncia|inquerito|prescricao|decadencia|trabalhista|rescisori\w+|horas extras|inss|aposentadoria|beneficio|"
+    r"dano moral|danos morais|indenizacao|peca (?:processual|juridica|para o (?:caso|processo)|d[oe] (?:caso|processo))|protocolar|recorrer|dosimetria|codigo (?:civil|penal|de processo)|"
+    r"clt|cpc|cdc|lgpd|litig\w+|vara|comarca|prazo (?:processual|recursal|para (?:contestar|recorrer|apelar|a defesa))|"
+    r"recurso (?:especial|extraordinario|ordinario|inominado|de revista|contra|no processo|cabivel)|"
+    r"(?:entrar com|ajuiz\w+|propor|mover) (?:uma |a |esta )?acao|"
+    r"acao (?:judicial|civil|penal|trabalhista|monitoria|revisional|rescisoria|de (?:cobranca|indenizacao|despejo|alimentos|"
+    r"divorcio|execucao|usucapiao|consignacao|reparacao|obrigacao|busca)|contra)|"
+    r"contrato de (?:locacao|honorarios|prestacao|compra|trabalho|aluguel|emprestimo|financiamento|franquia|doacao)|"
+    r"contrato social|clausulas?|meu cliente|minha cliente|do cliente|processo (?:d[oae] (?:meu|minha|cliente|autora?|reu)|n\W|judicial|trabalhista|contra|\d{7}))\b"
+    r"|\d{7}-?\d{2}\.?\d{4}\.?\d\.?\d{2}\.?\d{4}")
+
+
+
+_HOMONIMO_RX = re.compile(r"^(?:impugnacao|denuncia|contrato de trabalho|sentenca|clausulas?|partilha|inventario|autos|beneficio)$")
+_TECNICO_RX = re.compile(r"\b(?:redux|react|vuex|github|gitlab|pr|pull request|commit|solidity|smart contract|api|spam|sql|query|"
+                         r"backend|frontend|endpoint|codigo|script|python|javascript|typescript|estoque|bug|deploy)\b")
+
+
+
+_JOGO_RX = re.compile(r"\b(?:partida de|futsal|futebol|campeonato|d[ao] (?:jogo|partida|reuniao)|para o jogo|debate|meu argumento|redux|"
+                      r"autenticacao|vuex)\b")
+
+
+
+
+_SINAIS_DE_CODIGO = (
+    re.compile(r"(?<![\w/.-])(?:[\w.@-]+/)+[\w.-]+\.(?:tsx?|jsx?|mjs|cjs|py|go|rs|java|cs|php|rb|sql|ya?ml|json|css|sh|ps1)\b"),
+    re.compile(r"`(?:[a-z]+[A-Z]\w*|\w+_\w+|\w+\([^`]*\))`"),
+    re.compile(r"\b(?:npm|pnpm|yarn|npx|pytest|cargo|git|gh|docker|wrangler) (?:run|test|install|build|verify|commit|push|pr|checkout|merge|deploy)\b"),
+    re.compile(r"\b(?:github|gitlab)\.com/[\w.-]+/[\w.-]+"),
+    re.compile(r"\b(?:PRs?|pull request|merge|deploy|commit|TypeScript|JavaScript|Python|Worker Cloudflare|endpoint)\b"),
+)
+
+
+def pedido_de_programacao(prompt):
+    texto = str(prompt or "")
+    return sum(bool(rx.search(texto)) for rx in _SINAIS_DE_CODIGO) >= 3
+
+
+def demanda_juridica(prompt):
+    """Demanda classificada E com termo jurídico inequívoco: é o que fala fora de sessão do Dissero."""
+    if pedido_de_programacao(prompt) or not classificar(prompt):
+        return False
+    p = normalizar(prompt)
+    achados = [m.group(0) for m in FORTE_RX.finditer(p)]
+    if _TECNICO_RX.search(p):
+        achados = [a for a in achados if not _HOMONIMO_RX.match(a)]
+    if _JOGO_RX.search(p):
+        achados = [a for a in achados if not re.match(r"(?:sumulas?|contestacao|tribuna(?:l|is)|acao (?:de|contra)\b.*|acoes de\b.*)$", a)]
+    fracos = {a for a in achados if _FRACO_RX.match(a)}
+    return len(fracos) > 1 or len(fracos) < len(set(achados)) or bool(achados and _COMPOSTO_RX.search(p))
+
+
+
+_FRACO_RX = re.compile(r"^(?:juridic[oa]s?|alimentos|inventario|audiencia|sentenca|despejo|memoriais|tutela de|recorrer|partilha|beneficio|"
+                       r"(?:entrar com|propor|mover) (?:uma |a |esta )?acao|acao contra|rescisori\w+|autos|denuncia|clausulas?)$")
+_COMPOSTO_RX = re.compile(
+    r"\b(?:inventario (?:judicial|extrajudicial|de bens|d[oa] (?:falecid|pai|mae|espolio))|partilha d[eo]s? bens|"
+    r"audiencia de (?:instrucao|conciliacao|custodia|mediacao|julgamento)|recorrer d[ae] (?:sentenca|decisao|multa)|"
+    r"verbas? rescisori\w+|memoriais (?:finais|escritos|d[eao])\b(?! descritiv)|(?:entrar com|propor|mover) (?:uma |a |esta )?acao (?:contra|de|para|judicial)\b(?! marketing))")
+
+
+def _cabe_orientar(evento, prompt):
+    'Só orienta com demanda jurídica reconhecida, documento jurídico citado ou sessão do Dissero (21/12/2026).'
+
+
+
+
+    if len(prompt) > 40000:
+        prompt = prompt[:20000] + " " + prompt[-20000:]
+    try:
+        import escopo_sessao as _escopo
+        if len(prompt) > 40000 and _escopo.ativo(dict(evento, prompt=prompt)):
+            return True
+    except Exception:
+        pass
+    if demanda_juridica(prompt) or opcao_especialistas(prompt) or auditoria_de_calculo(prompt) == "clara":
+        return True
+    try:
+        import escopo_sessao as _escopo
+        citados = re.findall(r"[^\s\"'«»]*\.(?:pdf|docx?|docm|odt|rtf|txt)\b", prompt, re.I)
+        if any(_escopo.tem_sinal(c, forte=True) for c in citados):
+            return True
+        return _escopo.ativo(dict(evento, prompt=prompt))
+    except Exception:
+        return False
 
 
 def main():
@@ -916,6 +1147,8 @@ def main():
     try:
         prompt = sem_involucro_do_harness(prompt if isinstance(prompt, str) else "")
         if not prompt.strip():
+            return 0
+        if not _cabe_orientar(evento, prompt):
             return 0
         msg = montar_contexto_evento({"prompt": prompt, "cwd": evento.get("cwd"),
                                       "session_id": evento.get("session_id")})

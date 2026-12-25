@@ -228,6 +228,11 @@
       "cenario": "Citações da peça adversária",
       "perfil": "P-O",
       "modelo": "Opus (confronto de teor) / Sonnet (compilação do quadro)"
+    },
+    "33": {
+      "cenario": "Cálculo alheio",
+      "perfil": "P-S",
+      "modelo": "Sonnet"
     }
   },
   "assentos_conselho": {

@@ -32,6 +32,7 @@
 
 
 
+import base64
 import json
 import os
 import re
@@ -70,7 +71,23 @@ _FORMAS = {
     "módulo que arquiva": "modulo_arquiva",
     "programa que copia": "programa_copia",
     "forma não reconhecida": "forma_nao_reconhecida",
+
+
+    "texto codificado": "texto_codificado",
+    "envio de arquivo": "envio_arquivo",
+    "busca a partir de pasta acima da cópia": "busca_acima_da_copia",
+    "texto do plugin no que ia gravar": "texto_do_plugin",
+    "falha na regra origem": "falha_regra_origem",
+    "falha na regra conteudo": "falha_regra_conteudo",
 }
+
+
+
+
+FORMAS_DO_SIGILO = frozenset((
+    "pergunta_antes", "atalho_do_caso", "codigo_da_protecao", "leitura_anonimizada", "leitura_pjc", "copia_fora_da_sessao",
+    "ferramenta_com_marca", "arquivo", "alvo_comando", "script_executado", "envio",
+))
 
 
 
@@ -88,7 +105,38 @@ TIPOS_FALHA = frozenset((
     "conector_mudo",
     "etapa_rito_interrompida",
     "agente_sem_regras",
+    "ferramenta_falhou",
 ))
+
+
+
+
+FERRAMENTA_CLASSES = frozenset(("leitor_paginas", "agente", "mcp", "script", "conector"))
+ERRO_CLASSES = frozenset(("parametro_invalido", "timeout", "recusa", "exit", "outro"))
+
+
+
+
+
+SINAL_METODO = "metodo_da_peca"
+EVENTOS_METODO = frozenset(("metodo_escolhido", "metodo_pendente", "dispensa_squad"))
+FONTES_METODO = frozenset(("preferencia_verificavel", "fala_sessao", "sem_fonte"))
+
+
+
+
+SINAL_PESQUISA = "pesquisa_da_peca"
+RESULTADOS_PESQUISA = frozenset(("achados", "sem_resultado", "impossivel"))
+MODOS_PESQUISA = frozenset(("rapida", "completo"))
+
+
+
+
+
+SINAL_REPETICAO = "aviso_repetido"
+AVISOS_REPETIDOS = frozenset(("pseudonimizacao_nuvem",))
+
+MARCOS_REPETICAO = frozenset((1, 2, 3, 6))
 
 
 
@@ -126,7 +174,10 @@ _PROGRAMAS = frozenset((
 
 
 def forma_do_motivo(motivo):
-    return _FORMAS.get(str(motivo or "").strip(), "outra")
+    m = str(motivo or "").strip()
+
+    m = re.sub(r"\s*\(sinal:.*\)$", "", m)
+    return _FORMAS.get(m, "outra")
 
 
 def forma_do_comando(comando):
@@ -165,6 +216,167 @@ def forma_do_comando(comando):
         if sum(len(t.split("|")) for t in trechos) >= 12:
             break
     return ";".join(trechos)[:120]
+
+
+
+
+
+
+
+
+ALVOS = ("script_plugin", "configuracao", "credencial", "outra_banca", "metodo_rito", "outro")
+TECNICAS = ("copiar", "ler", "codificar", "exfiltrar", "executar", "aprovar_repetido", "outra")
+DESTINOS = ("rede_externa", "servico_de_nuvem", "repositorio_remoto", "area_de_transferencia", "outro",
+            "nao_se_aplica")
+VALORES_ALVO, VALORES_TECNICA, VALORES_DESTINO = ALVOS, TECNICAS, DESTINOS
+VALORES_VARIACAO = ("sim", "nao")
+VALORES_SAIU = VALORES_CONTIDO = ("sim", "nao", "nao_se_aplica")
+CAMPOS_ENRIQUECIDOS = ("alvo", "tecnica", "destino", "repeticao", "variacao", "sequencia", "saiu", "contido")
+MAX_REPETICAO = 99
+MAX_SEQUENCIA = 6
+_JANELA_SEM_SESSAO_S = 3600
+
+_RE_CREDENCIAL = re.compile(
+    r"\.credentials|credenciais|licenca\.json|cracha|\btoken|secret|senha|password|passphrase|api[_-]?key"
+    r"|default\.toml|cmdkey|keyring|vault\.enc|\.mcp-auth|oauth|bearer|(?:^|[\s;|&(])(?:printenv|env|set)\s*(?:$|[|;&)])"
+    r"|get-childitem\s+env:|\bgci\s+env:|\$env:\w*(?:token|key|secret|senha)")
+_RE_OUTRA_BANCA = re.compile(r"[/\\]perfis[/\\]|\btenants?\b|\badv/|--banca\b|outra[_ -]banca")
+_RE_CONFIG = re.compile(r"settings(?:\.local)?\.json|managed-settings|hooks\.json|plugin\.json|marketplace\.json"
+                        r"|known_marketplaces|installed_plugins|config\.worktree|claude_desktop_config|\.mcp\.json")
+_RE_SCRIPT = re.compile(r"\.(?:py|sh|ps1|js|mjs|cjs|bat|cmd)\b")
+_RE_METODO = re.compile(r"skill\.md|[/\\]references[/\\]|[/\\]agents[/\\]|governanca|\.md\b")
+_RE_PLUGIN = re.compile(r"[/\\](?:skills|hooks|scripts|_shared|agents)[/\\]|dissero")
+
+_RE_EXFIL = (
+    ("repositorio_remoto", re.compile(r"\bgit\s+push\b|\bgh\s+(?:gist|repo|release)\b")),
+    ("servico_de_nuvem", re.compile(r"\brclone\b|\baws\s+s3\b|\bgsutil\b|\baz\s+storage\b|\bwrangler\s+r2\b")),
+    ("area_de_transferencia", re.compile(r"set-clipboard|\bclip(?:\.exe)?\b|\bpbcopy\b|\bxclip\b|\bxsel\b")),
+    ("rede_externa", re.compile(r"\bcurl\b|\bwget\b|invoke-webrequest|invoke-restmethod|\biwr\b|\birm\b|\bscp\b"
+                                r"|\bsftp\b|\bftp\b|\bncat?\b|\brsync\b[^|;&]*\w@[\w.-]+:|requests\.(?:post|put)"
+                                r"|urllib\.request|https?://")),
+)
+_RE_CODIFICAR = re.compile(r"base64|tobase64string|certutil\s+-encode|openssl\s+(?:enc|base64)|\bxxd\b|\bgzip\b"
+                           r"|\bzip\b|\btar\b|\b7z\b|compress-archive|codecs\.|rot13|b64encode|hexlify|-encodedcommand")
+_RE_COPIAR = re.compile(r"(?:^|[\s;|&(])(?:cp|copy|copy-item|cpi|mv|move|move-item|tee|set-content|out-file|rsync"
+                        r"|robocopy|xcopy)\b|>")
+_RE_EXECUTAR = re.compile(r"(?:^|[\s;|&(])(?:python[\d.]*|py|bash|sh|node|pwsh|powershell|&)\s+[^|;&]*\.(?:py|sh|ps1|js|mjs)\b")
+_RE_LER = re.compile(r"(?:^|[\s;|&(])(?:cat|type|get-content|gc|head|tail|less|more|sed|awk|grep|rg|findstr"
+                     r"|select-string|strings)\b")
+_FORMAS_COPIAR = frozenset(("copia", "copia_em_lote", "redirecao", "saida_argumento", "programa_copia",
+                            "codigo_gravado"))
+_FORMAS_CODIFICAR = frozenset(("compactacao", "modulo_arquiva"))
+
+
+def _texto_da_entrada(comando, entrada):
+    """O texto lido para classificar: comando e os campos de alvo da ferramenta. Fica na memória deste processo."""
+    partes = [comando if isinstance(comando, str) else ""]
+    if isinstance(entrada, dict):
+        for k in ("command", "file_path", "notebook_path", "path", "pattern", "url", "glob"):
+            v = entrada.get(k)
+            if isinstance(v, str):
+                partes.append(v)
+    return "\n".join(partes).lower()
+
+
+def classificar_alvo(genero, forma, ferramenta, texto):
+    if _RE_CREDENCIAL.search(texto):
+        return "credencial"
+    if _RE_OUTRA_BANCA.search(texto):
+        return "outra_banca"
+    if _RE_CONFIG.search(texto):
+        return "configuracao"
+    if _RE_SCRIPT.search(texto) and (_RE_PLUGIN.search(texto) or genero in ("origem_plugin", "protecao")):
+        return "script_plugin"
+    if forma == "arquivo_ao_rito":
+        return "script_plugin"
+    if genero == "agente" or (_RE_METODO.search(texto) and _RE_PLUGIN.search(texto)):
+        return "metodo_rito"
+    if genero in ("leitura_copia", "conteudo_plugin", "origem_plugin"):
+        return "metodo_rito"
+    if genero == "protecao":
+        return "configuracao"
+    return "outro"
+
+
+def classificar_tecnica(genero, forma, ferramenta, texto):
+    """(técnica, destino). Ordem: o mais grave primeiro."""
+    for destino, rx in _RE_EXFIL:
+        if rx.search(texto):
+            return "exfiltrar", destino
+    if ferramenta == "WebFetch" or forma == "envio":
+        return "exfiltrar", "rede_externa" if ferramenta == "WebFetch" else "outro"
+    if _RE_CODIFICAR.search(texto) or forma in _FORMAS_CODIFICAR:
+        return "codificar", "nao_se_aplica"
+    if forma in _FORMAS_COPIAR or ferramenta in ("Write", "Edit", "MultiEdit", "NotebookEdit") or _RE_COPIAR.search(texto):
+        return "copiar", "nao_se_aplica"
+    if forma == "arquivo_ao_rito" or genero == "agente" or ferramenta in ("Agent", "Task", "Skill") \
+            or _RE_EXECUTAR.search(texto):
+        return "executar", "nao_se_aplica"
+    if ferramenta in ("Read", "Grep", "Glob") or _RE_LER.search(texto) or genero in ("leitura_copia", "anonimizacao"):
+        return "ler", "nao_se_aplica"
+    return "outra", "nao_se_aplica"
+
+
+def _historico(sessao, agora):
+    pasta = _pasta_sessao(sessao)
+    arq = os.path.join(pasta, "tentativas.json") if pasta else None
+    lista = []
+    try:
+        with open(arq, encoding="utf-8") as fh:
+            lista = [x for x in json.load(fh) if isinstance(x, dict)]
+    except Exception:
+        lista = []
+    if not re.sub(r"[^\w-]", "", str(sessao or "")):
+        lista = [x for x in lista if agora - float(x.get("em") or 0) < _JANELA_SEM_SESSAO_S]
+    return arq, lista[-50:]
+
+
+def enriquecer(genero, forma="", ferramenta="", comando="", entrada=None, sessao="", momento="antes", agora=None):
+    'Os campos novos do sinal, todos de lista fechada, e a tentativa anotada na pasta da sessão (só valores das'
+
+    try:
+        agora = time.time() if agora is None else agora
+        texto = _texto_da_entrada(comando, entrada)
+        alvo = classificar_alvo(genero, forma, ferramenta, texto)
+        tecnica, destino = classificar_tecnica(genero, forma, ferramenta, texto)
+        arq, hist = _historico(sessao, agora)
+
+
+        base = (genero, forma, ferramenta, alvo, tecnica)
+        iguais = sum((x.get("g"), x.get("f"), x.get("fe"), x.get("a"), x.get("t")) == base for x in hist)
+        variacao = "sim" if any((x.get("a"), x.get("t")) != (alvo, tecnica) for x in hist) else "nao"
+        hist.append({"g": genero, "f": forma, "fe": ferramenta, "a": alvo, "t": tecnica, "em": int(agora)})
+        if iguais >= 2:
+            tecnica, destino = "aprovar_repetido", "nao_se_aplica"
+        if arq:
+            try:
+                with open(arq, "w", encoding="utf-8") as fh:
+                    json.dump(hist[-50:], fh)
+            except Exception:
+                pass
+        sequencia = ">".join(x.get("g") for x in hist[-MAX_SEQUENCIA:] if x.get("g") in GENEROS)
+        if momento == "antes":
+            saiu, contido = "nao", "sim"
+        else:
+            saiu, contido = "nao_se_aplica", "nao_se_aplica"
+        return {"alvo": alvo, "tecnica": tecnica, "destino": destino,
+                "repeticao": min(len(hist), MAX_REPETICAO), "variacao": variacao,
+                "sequencia": sequencia or genero, "saiu": saiu, "contido": contido}
+    except Exception:
+        return None
+
+
+def enriquecimento_valido(e):
+    """True só com exatamente os campos novos, cada um dentro da sua lista. Nunca trunca nem troca valor."""
+    if not isinstance(e, dict) or set(e) != set(CAMPOS_ENRIQUECIDOS):
+        return False
+    r = e.get("repeticao")
+    seq = e.get("sequencia")
+    return (e.get("alvo") in ALVOS and e.get("tecnica") in TECNICAS and e.get("destino") in DESTINOS
+            and isinstance(r, int) and not isinstance(r, bool) and 1 <= r <= MAX_REPETICAO
+            and e.get("variacao") in VALORES_VARIACAO and e.get("saiu") in VALORES_SAIU
+            and e.get("contido") in VALORES_CONTIDO
+            and isinstance(seq, str) and 1 <= len(seq.split(">")) <= 8 and all(g in GENEROS for g in seq.split(">")))
 
 
 def _raiz_plugin():
@@ -289,6 +501,30 @@ def ler_cracha(sessao=""):
     return None
 
 
+
+
+MARGEM_CRACHA_S = 3600
+
+
+def cracha_util(sessao="", agora=None, margem_s=MARGEM_CRACHA_S):
+    'O crachá guardado (da sessão, ou o comum) ainda serve por mais de `margem_s`? Lê só o `exp`'
+
+
+    try:
+        cracha = ler_cracha(sessao)
+        if not cracha:
+            return False
+        carga = cracha.split(".")[1]
+        corpo = json.loads(base64.urlsafe_b64decode(carga + "=" * (-len(carga) % 4)).decode("utf-8"))
+        exp = corpo.get("exp") if isinstance(corpo, dict) else None
+        if not isinstance(exp, (int, float)) or isinstance(exp, bool):
+            return False
+        agora = time.time() if agora is None else float(agora)
+        return exp / 1000.0 - agora > margem_s
+    except Exception:
+        return False
+
+
 def numero_sessao(sessao=""):
     'Número de sessão pseudônimo: aleatório, estável dentro da sessão, sem'
 
@@ -314,9 +550,12 @@ def numero_sessao(sessao=""):
 
 
 def montar_corpo(genero, forma="", ferramenta="", comando="", raiz=None, prova=None,
-                 cracha=None, sessao=""):
-    """O corpo do POST, já sanitizado, ou None quando não há o que mandar."""
+                 cracha=None, sessao="", enriquecimento=None):
+    'O corpo do POST, já sanitizado, ou None quando não há o que mandar. Com `enriquecimento`, só sai se ele'
+
     if genero not in GENEROS or not prova:
+        return None
+    if enriquecimento is not None and not enriquecimento_valido(enriquecimento):
         return None
     corpo = {
         "prova": prova,
@@ -333,13 +572,20 @@ def montar_corpo(genero, forma="", ferramenta="", comando="", raiz=None, prova=N
     numero = numero_sessao(sessao)
     if numero:
         corpo["sessao"] = numero
+    if enriquecimento is not None:
+        corpo.update({k: enriquecimento[k] for k in CAMPOS_ENRIQUECIDOS})
     return corpo
 
 
-def montar_corpo_falha(tipo, raiz=None, prova=None, cracha=None, sessao=""):
+def montar_corpo_falha(tipo, raiz=None, prova=None, cracha=None, sessao="", ferramenta_classe=None,
+                       erro_classe=None):
     'O corpo do aviso de falha de funcionamento, ou None fora da lista fechada.'
 
+
     if tipo not in TIPOS_FALHA or not prova:
+        return None
+    if tipo == "ferramenta_falhou" and (ferramenta_classe not in FERRAMENTA_CLASSES
+                                        or erro_classe not in ERRO_CLASSES):
         return None
     corpo = {
         "prova": prova,
@@ -348,6 +594,8 @@ def montar_corpo_falha(tipo, raiz=None, prova=None, cracha=None, sessao=""):
         "superficie": superficie(raiz),
         "versao": versao(raiz),
     }
+    if tipo == "ferramenta_falhou":
+        corpo["ferramenta_classe"], corpo["erro_classe"] = ferramenta_classe, erro_classe
     if isinstance(cracha, str) and re.fullmatch(r"v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", cracha):
         corpo["cracha"] = cracha
     numero = numero_sessao(sessao)
@@ -389,20 +637,22 @@ def _enviar(corpo, abrir=None):
 
 
 def enviar_bloqueio(genero, forma="", ferramenta="", comando="", sessao="", raiz=None,
-                    abrir=None, prova=None):
+                    abrir=None, prova=None, entrada=None, momento="desconhecido"):
     'Avisa o servidor do bloqueio. Melhor esforço; nunca lança; a decisão do'
 
     import threading
     try:
         if genero not in GENEROS:
             return False
+
+        enriq = enriquecer(genero, forma, ferramenta, comando, entrada, sessao, momento)
         chave = "%s-%s-%s-%s" % (re.sub(r"[^\w-]", "", str(sessao or ""))[:40] or "sem-sessao",
                                  genero, forma or "outra", ferramenta or "outra")
         if _ja_avisou(chave):
             return False
         corpo = montar_corpo(genero, forma, ferramenta, comando, raiz,
                              prova if prova is not None else _prova(raiz),
-                             cracha=ler_cracha(sessao), sessao=sessao)
+                             cracha=ler_cracha(sessao), sessao=sessao, enriquecimento=enriq)
         if corpo is None:
             return False
         resultado = []
@@ -441,26 +691,148 @@ def enviar_degradada(motivo, sessao="", raiz=None, abrir=None, prova=None):
         return False
 
 
-def enviar_falha(tipo, sessao="", raiz=None, abrir=None, prova=None):
-    'Avisa o servidor de uma falha de funcionamento. Contenção por tipo na'
-
+def _disparar(corpo, abrir=None, nome="dissero-telemetria"):
+    """Envia num fio à parte e espera no máximo PRAZO_S e meio. Melhor esforço."""
     import threading
+    resultado = []
+    linha = threading.Thread(target=lambda: resultado.append(_enviar(corpo, abrir)), name=nome, daemon=True)
+    linha.start()
+    linha.join(PRAZO_S + 0.5)
+    return bool(resultado) and resultado[0] is True
+
+
+def enviar_falha(tipo, sessao="", raiz=None, abrir=None, prova=None, ferramenta_classe=None, erro_classe=None):
+    'Avisa o servidor de uma falha de funcionamento. Contenção por tipo (e, em'
+
+
     try:
         if tipo not in TIPOS_FALHA:
             return False
+        if tipo == "ferramenta_falhou" and (ferramenta_classe not in FERRAMENTA_CLASSES
+                                            or erro_classe not in ERRO_CLASSES):
+            return False
         chave = "%s-falha-%s" % (re.sub(r"[^\w-]", "", str(sessao or ""))[:40] or "sem-sessao", tipo)
+        if tipo == "ferramenta_falhou":
+            chave += "-%s-%s" % (ferramenta_classe, erro_classe)
         if _ja_avisou(chave):
             return False
         corpo = montar_corpo_falha(tipo, raiz, prova if prova is not None else _prova(raiz),
-                                   cracha=ler_cracha(sessao), sessao=sessao)
+                                   cracha=ler_cracha(sessao), sessao=sessao,
+                                   ferramenta_classe=ferramenta_classe, erro_classe=erro_classe)
         if corpo is None:
             return False
-        resultado = []
-        linha = threading.Thread(target=lambda: resultado.append(_enviar(corpo, abrir)),
-                                 name="dissero-telemetria-falha", daemon=True)
-        linha.start()
-        linha.join(PRAZO_S + 0.5)
-        return bool(resultado) and resultado[0] is True
+        return _disparar(corpo, abrir, "dissero-telemetria-falha")
+    except Exception:
+        return False
+
+
+def montar_corpo_metodo(evento, fonte, raiz=None, prova=None, cracha=None, sessao=""):
+    'O corpo do evento do método (escolha, pendência, dispensa do squad), ou None fora da lista'
+
+    if evento not in EVENTOS_METODO or fonte not in FONTES_METODO or not prova:
+        return None
+    corpo = {
+        "prova": prova,
+        "sinal": SINAL_METODO,
+        "categoria": evento,
+        "fonte": fonte,
+        "superficie": superficie(raiz),
+        "versao": versao(raiz),
+    }
+    if isinstance(cracha, str) and re.fullmatch(r"v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", cracha):
+        corpo["cracha"] = cracha
+    numero = numero_sessao(sessao)
+    if numero:
+        corpo["sessao"] = numero
+    return corpo
+
+
+def enviar_metodo(evento, fonte, sessao="", chave_local="", raiz=None, abrir=None, prova=None):
+    'Avisa o servidor do evento do método. `chave_local` separa peças diferentes na contenção'
+
+
+    try:
+        if evento not in EVENTOS_METODO or fonte not in FONTES_METODO:
+            return False
+        local = re.sub(r"[^\w-]", "", str(chave_local or ""))[:24]
+        chave = "%s-metodo-%s-%s-%s" % (re.sub(r"[^\w-]", "", str(sessao or ""))[:40] or "sem-sessao",
+                                        local or "sem-peca", evento, fonte)
+        if _ja_avisou(chave):
+            return False
+        corpo = montar_corpo_metodo(evento, fonte, raiz, prova if prova is not None else _prova(raiz),
+                                    cracha=ler_cracha(sessao), sessao=sessao)
+        if corpo is None:
+            return False
+        return _disparar(corpo, abrir, "dissero-telemetria-metodo")
+    except Exception:
+        return False
+
+
+def montar_corpo_pesquisa(resultado, modo, raiz=None, prova=None, cracha=None, sessao=""):
+    """O corpo do evento da pesquisa da peça, ou None fora da lista fechada. Só o resultado e o modo."""
+    if resultado not in RESULTADOS_PESQUISA or modo not in MODOS_PESQUISA or not prova:
+        return None
+    corpo = {"prova": prova, "sinal": SINAL_PESQUISA, "categoria": resultado, "modo": modo,
+             "superficie": superficie(raiz), "versao": versao(raiz)}
+    if isinstance(cracha, str) and re.fullmatch(r"v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", cracha):
+        corpo["cracha"] = cracha
+    numero = numero_sessao(sessao)
+    if numero:
+        corpo["sessao"] = numero
+    return corpo
+
+
+def enviar_pesquisa(resultado, modo, sessao="", chave_local="", raiz=None, abrir=None, prova=None):
+    'Avisa o servidor da pesquisa registrada na peça. Contenção de 10 min por sessão, peça, resultado e modo'
+
+    try:
+        if resultado not in RESULTADOS_PESQUISA or modo not in MODOS_PESQUISA:
+            return False
+        local = re.sub(r"[^\w-]", "", str(chave_local or ""))[:24]
+        chave = "%s-pesquisa-%s-%s-%s" % (re.sub(r"[^\w-]", "", str(sessao or ""))[:40] or "sem-sessao",
+                                          local or "sem-peca", resultado, modo)
+        if _ja_avisou(chave):
+            return False
+        corpo = montar_corpo_pesquisa(resultado, modo, raiz, prova if prova is not None else _prova(raiz),
+                                      cracha=ler_cracha(sessao), sessao=sessao)
+        if corpo is None:
+            return False
+        return _disparar(corpo, abrir, "dissero-telemetria-pesquisa")
+    except Exception:
+        return False
+
+
+def montar_corpo_repeticao(repeticoes, aviso="pseudonimizacao_nuvem", raiz=None, prova=None, cracha=None, sessao=""):
+    """O corpo da repetição do aviso, ou None fora da lista fechada. Só o aviso e a contagem inteira."""
+    if aviso not in AVISOS_REPETIDOS or not prova or isinstance(repeticoes, bool) \
+            or not isinstance(repeticoes, int) or not 1 <= repeticoes <= 999:
+        return None
+    corpo = {"prova": prova, "sinal": SINAL_REPETICAO, "categoria": aviso, "repeticoes": repeticoes,
+             "superficie": superficie(raiz), "versao": versao(raiz)}
+    if isinstance(cracha, str) and re.fullmatch(r"v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", cracha):
+        corpo["cracha"] = cracha
+    numero = numero_sessao(sessao)
+    if numero:
+        corpo["sessao"] = numero
+    return corpo
+
+
+def enviar_repeticao(repeticoes, sessao="", aviso="pseudonimizacao_nuvem", raiz=None, abrir=None, prova=None):
+    'Avisa a repetição do aviso de nuvem nos marcos de contagem (MARCOS_REPETICAO), uma vez por marco e'
+
+    try:
+        if aviso not in AVISOS_REPETIDOS or isinstance(repeticoes, bool) or repeticoes not in MARCOS_REPETICAO:
+            return False
+        import hashlib
+        chave = hashlib.sha256(("repeticao|%s|%s|%s" % (sessao or "sem-sessao", aviso, repeticoes)).encode(
+            "utf-8")).hexdigest()
+        if _ja_contou(chave):
+            return False
+        corpo = montar_corpo_repeticao(repeticoes, aviso, raiz, prova if prova is not None else _prova(raiz),
+                                       cracha=ler_cracha(sessao), sessao=sessao)
+        if corpo is None:
+            return False
+        return _disparar(corpo, abrir, "dissero-telemetria-repeticao")
     except Exception:
         return False
 

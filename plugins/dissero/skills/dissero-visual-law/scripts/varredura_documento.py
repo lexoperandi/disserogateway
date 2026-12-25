@@ -137,6 +137,11 @@ def revelar_tags(texto):
     return "".join(chr(ord(c) - 0xE0000) for c in texto if 0xE0020 <= ord(c) <= 0xE007E)
 ORDEM_SEV = {"alta": 3, "media": 2, "baixa": 1}
 _MAX_STREAM = 8_000_000
+_MAX_PDF_ENTRADA = 64_000_000
+
+
+class _LimiteDescompressao(Exception):
+    """Levantada quando a descompressão de stream PDF excede o teto (fail-closed)."""
 
 
 
@@ -588,6 +593,19 @@ ID_PRINCIPAL = "principal"
 _RE_ID_ESCRITORIO = re.compile(r"^esc-[0-9a-f]{6}$")
 
 
+_LIMITE_PARTE_DOCX = 32 * 1024 * 1024
+_RX_XML_PROIBIDO = re.compile(rb"<!\s*(?:DOCTYPE|ENTITY)\b", re.I)
+
+
+def _ler_parte_docx(z, nome, limite=_LIMITE_PARTE_DOCX):
+    """Parte DOCX com teto descomprimido e sem DOCTYPE/ENTITY (69679198, fail-closed)."""
+    with z.open(nome) as fh:
+        raw = fh.read(limite + 1)
+    if len(raw) > limite or _RX_XML_PROIBIDO.search(raw):
+        raise ValueError(f"parte {nome} recusada (teto ou DOCTYPE/ENTITY)")
+    return raw
+
+
 def _prop_personalizada(xml, nome):
     m = re.search(r'name="' + re.escape(nome) + r'"[^>]*>\s*<[^>]*>([^<]*)<', xml)
     return m.group(1).strip() if m else ""
@@ -601,7 +619,7 @@ def ler_carimbo_timbrado(z):
 
 
     try:
-        xml = z.read(PARTE_CARIMBO).decode("utf-8", "replace")
+        xml = _ler_parte_docx(z, PARTE_CARIMBO).decode("utf-8", "replace")
     except Exception:
         return None
     origem = _prop_personalizada(xml, PROP_ORIGEM)
@@ -614,7 +632,7 @@ def ler_escritorio_do_carimbo(z):
     'Id do escritório carimbado na peça; `principal` quando a propriedade não está lá (peça'
 
     try:
-        xml = z.read(PARTE_CARIMBO).decode("utf-8", "replace")
+        xml = _ler_parte_docx(z, PARTE_CARIMBO).decode("utf-8", "replace")
     except Exception:
         return ID_PRINCIPAL
     return _prop_personalizada(xml, PROP_ESCRITORIO) or ID_PRINCIPAL
@@ -647,7 +665,7 @@ def tem_carimbo_de_pendencias(caminho):
 
     try:
         with zipfile.ZipFile(caminho) as z:
-            xml = z.read(PARTE_CARIMBO).decode("utf-8", "replace")
+            xml = _ler_parte_docx(z, PARTE_CARIMBO).decode("utf-8", "replace")
     except Exception:
         return False
     return _prop_personalizada(xml, PROP_MINUTA_PENDENCIAS) == "1"
@@ -658,7 +676,7 @@ def tem_faixa_de_pendencias(caminho):
 
     try:
         with zipfile.ZipFile(caminho) as z:
-            xml = z.read("word/document.xml").decode("utf-8", "replace")
+            xml = _ler_parte_docx(z, "word/document.xml").decode("utf-8", "replace")
     except Exception:
         return False
     alvo = _so_espaco(FAIXA_MINUTA_PENDENCIAS)
@@ -783,7 +801,7 @@ def conferir_timbrado(z, nomes, dir_pacote=None):
             continue
         especie = m.group(2)
         try:
-            runs = _runs_do_timbrado(z.read(nome).decode("utf-8", "replace"))
+            runs = _runs_do_timbrado(_ler_parte_docx(z, nome).decode("utf-8", "replace"))
         except Exception:
             continue
 
@@ -1229,7 +1247,7 @@ def varrer_docx(dados, linguistico=False, detector=None):
                 dados = fh.read()
         z = zipfile.ZipFile(io.BytesIO(dados))
         nomes = z.namelist()
-        doc = z.read("word/document.xml").decode("utf-8", "replace")
+        doc = _ler_parte_docx(z, "word/document.xml").decode("utf-8", "replace")
     except Exception as e:
         return {"ok": False, "suspeito": None, "exit_code": 2,
                 "erro": f"não foi possível ler como .docx: {type(e).__name__}: {e}",
@@ -1238,7 +1256,7 @@ def varrer_docx(dados, linguistico=False, detector=None):
 
     def _parte(nome):
         try:
-            return z.read(nome).decode("utf-8", "replace") if nome in nomes else ""
+            return _ler_parte_docx(z, nome).decode("utf-8", "replace") if nome in nomes else ""
         except Exception:
             return ""
     estilos = _Estilos(_parte("word/styles.xml"),
@@ -1252,7 +1270,7 @@ def varrer_docx(dados, linguistico=False, detector=None):
 
     for nome in sorted(n for n in nomes if _PARTES_EXTRA.match(n)):
         try:
-            xml_parte = z.read(nome).decode("utf-8", "replace")
+            xml_parte = _ler_parte_docx(z, nome).decode("utf-8", "replace")
         except Exception:
             continue
         _varrer_runs(xml_parte, achados, _nome_da_parte(nome), estilos, pagina)
@@ -1268,7 +1286,7 @@ def varrer_docx(dados, linguistico=False, detector=None):
         textos = []
         for nome in sorted(n for n in nomes if n == "word/comments.xml"):
             try:
-                t = _texto_xml(z.read(nome).decode("utf-8", "replace"))
+                t = _texto_xml(_ler_parte_docx(z, nome).decode("utf-8", "replace"))
             except Exception:
                 t = ""
             if t:
@@ -1317,6 +1335,10 @@ _TOKENS_PDF = [
 
 RE_STREAM = re.compile(rb"stream\r?\n(.*?)(?:\r?\n)?endstream", re.S)
 _RE_STREAM = RE_STREAM
+_RE_STREAM_INICIO = re.compile(rb"(?<![A-Za-z0-9_])stream(?:\r\n|\n|\r)")
+_RE_LENGTH_DIRETO = re.compile(rb"/Length\s+(\d+)\b(?!\s+\d+\s+R)")
+_RE_LENGTH_REF = re.compile(rb"/Length\s+(\d+)\s+(\d+)\s+R\b")
+_RE_OBJ_INT = re.compile(rb"(\d+)\s+(\d+)\s+obj\s*(\d+)\s*endobj\b")
 _RE_BT_ET = re.compile(rb"BT\b(.*?)\bET\b", re.S)
 _RE_TR3 = re.compile(rb"(?:^|[\s])3\s+Tr\b")
 
@@ -1331,14 +1353,31 @@ _RE_MOSTRA_TEXTO = re.compile(rb"\b(?:Tj|TJ|'|\")\B|\bTj\b|\bTJ\b")
 _RE_LITERAL = re.compile(rb"\(([^)\\]{4,200})\)")
 
 
-def decodificar_stream(bruto):
-    'O conteúdo do stream, decodificado o bastante para ler os operadores.'
+def _descomprimir_com_teto(bruto, limite):
+    """Descomprime zlib respeitando teto de bytes (fail-closed se exceder)."""
+    if limite <= 0:
+        raise _LimiteDescompressao("orcamento_esgotado")
+    d = zlib.decompressobj()
+    saida = d.decompress(bruto, limite + 1)
+    if len(saida) > limite or d.unconsumed_tail:
+        raise _LimiteDescompressao("stream_excede_teto")
+    resto = d.flush(limite + 1 - len(saida))
+    saida += resto
+    if len(saida) > limite:
+        raise _LimiteDescompressao("stream_excede_teto")
+    return saida
+
+
+def decodificar_stream(bruto, limite=_MAX_STREAM):
+    'O conteúdo do stream, decodificado o bastante para ler os operadores, com teto de bytes.'
 
 
 
 
     try:
-        return zlib.decompress(bruto)
+        return _descomprimir_com_teto(bruto, limite)
+    except _LimiteDescompressao:
+        raise
     except Exception:
         pass
 
@@ -1346,32 +1385,129 @@ def decodificar_stream(bruto):
 
     if bruto[:1] == b"x":
         try:
-            parcial = zlib.decompressobj().decompress(bruto)
+            d = zlib.decompressobj()
+            parcial = d.decompress(bruto, limite + 1)
+            if len(parcial) > limite or d.unconsumed_tail:
+                raise _LimiteDescompressao("stream_excede_teto")
             if parcial:
                 return parcial
+        except _LimiteDescompressao:
+            raise
         except Exception:
             pass
     limpo = bruto.strip()
     if limpo.endswith(b"~>"):
+        if len(limpo) > max(limite * 2, 4096):
+            raise _LimiteDescompressao("stream_excede_teto")
         try:
             a85 = base64.a85decode(limpo.removeprefix(b"<~")[:-2])
         except Exception:
-            return bruto
+            return bruto[:limite] if len(bruto) > limite else bruto
+        if len(a85) > limite:
+            raise _LimiteDescompressao("stream_excede_teto")
         try:
-            return zlib.decompress(a85)
+            return _descomprimir_com_teto(a85, limite)
+        except _LimiteDescompressao:
+            raise
         except Exception:
             return a85
+    if len(bruto) > limite:
+        raise _LimiteDescompressao("stream_excede_teto")
     return bruto
 
 
-def _streams(dados):
-    total = 0
-    for m in RE_STREAM.finditer(dados):
-        if total > _MAX_STREAM:
+def _indice_length_indireto(dados):
+    """Mapeia (num, gen) -> inteiro para objetos simples `<n> <g> obj <int> endobj`."""
+    idx = {}
+    for m in _RE_OBJ_INT.finditer(dados):
+        idx[(int(m.group(1)), int(m.group(2)))] = int(m.group(3))
+    return idx
+
+
+def _resolver_length(cabecalho, idx_indireto):
+    m_ref = _RE_LENGTH_REF.search(cabecalho)
+    if m_ref:
+        return idx_indireto.get((int(m_ref.group(1)), int(m_ref.group(2))))
+    m_dir = _RE_LENGTH_DIRETO.search(cabecalho)
+    if m_dir:
+        return int(m_dir.group(1))
+    return None
+
+
+def iterar_streams(dados, problemas=None):
+    'Itera `(pos_inicio_stream, bytes_brutos)` fatiando por `/Length` (direto/indireto).'
+
+
+
+
+    idx_indireto = _indice_length_indireto(dados)
+    n = len(dados)
+    cursor = 0
+    while cursor < n:
+        m = _RE_STREAM_INICIO.search(dados, cursor)
+        if not m:
             break
-        dec = decodificar_stream(m.group(1))
-        total += len(dec)
-        yield m.start(), dec
+        pos_kw = m.start()
+        inicio = m.end()
+        cab_ini = max(0, pos_kw - 4096)
+        obj_ini = dados.rfind(b"obj", cab_ini, pos_kw)
+        cabecalho = dados[obj_ini if obj_ini >= 0 else cab_ini:pos_kw]
+        length = _resolver_length(cabecalho, idx_indireto)
+        if length is not None:
+            fim = inicio + length
+            if fim <= n:
+                p = fim
+                if dados[p:p + 2] == b"\r\n":
+                    p += 2
+                elif dados[p:p + 1] in (b"\n", b"\r"):
+                    p += 1
+                if dados[p:p + 9] == b"endstream":
+                    yield pos_kw, dados[inicio:fim]
+                    cursor = p + 9
+                    continue
+            if problemas is not None:
+                problemas.append(("stream_length_divergente", pos_kw,
+                                  f"/Length={length} não coincide com endstream"))
+
+            prox = dados.find(b"endstream", inicio)
+            if prox < 0:
+                yield pos_kw, dados[inicio:]
+                break
+            bruto = dados[inicio:prox]
+            if bruto.endswith(b"\r\n"):
+                bruto = bruto[:-2]
+            elif bruto.endswith((b"\n", b"\r")):
+                bruto = bruto[:-1]
+            yield pos_kw, bruto
+            cursor = prox + 9
+            continue
+        prox = dados.find(b"endstream", inicio)
+        if prox < 0:
+            break
+        bruto = dados[inicio:prox]
+        if bruto.endswith(b"\r\n"):
+            bruto = bruto[:-2]
+        elif bruto.endswith((b"\n", b"\r")):
+            bruto = bruto[:-1]
+        yield pos_kw, bruto
+        cursor = prox + 9
+
+
+def _streams(dados, problemas=None):
+    restante = _MAX_STREAM
+    for pos, bruto in iterar_streams(dados, problemas):
+        if restante <= 0:
+            if problemas is not None:
+                problemas.append(("stream_teto_excedido", pos, "orçamento total de descompressão excedido"))
+            break
+        try:
+            dec = decodificar_stream(bruto, limite=restante)
+        except _LimiteDescompressao as e:
+            if problemas is not None:
+                problemas.append(("stream_teto_excedido", pos, f"descompressão PDF excedeu teto ({e})"))
+            break
+        restante -= len(dec)
+        yield pos, dec
 
 
 
@@ -1962,10 +2098,27 @@ def varrer_pdf(dados, profunda=False, caminho=None, detector=None, timeout_profu
     achados = []
     try:
         if isinstance(dados, (str, os.PathLike)):
+            tam = os.path.getsize(dados)
+            if tam > _MAX_PDF_ENTRADA:
+                return {"ok": False, "suspeito": True, "exit_code": 1,
+                        "erro": f"PDF acima do teto de entrada ({tam} > {_MAX_PDF_ENTRADA} bytes)",
+                        "aviso": "arquivo acima do teto NÃO é arquivo limpo",
+                        "achados": [_achado("pdf_acima_do_teto", "alta",
+                                            f"arquivo PDF ({tam} bytes) excede o teto de leitura ({_MAX_PDF_ENTRADA} bytes)",
+                                            "tamanho")],
+                        "camada_profunda": TEM_CAMADA_PROFUNDA}
             with open(dados, "rb") as fh:
-                dados = fh.read()
+                dados = fh.read(_MAX_PDF_ENTRADA + 1)
         if not isinstance(dados, (bytes, bytearray)) or b"%PDF" not in dados[:1024]:
             raise ValueError("não começa por %PDF")
+        if len(dados) > _MAX_PDF_ENTRADA:
+            return {"ok": False, "suspeito": True, "exit_code": 1,
+                    "erro": f"PDF acima do teto de entrada ({len(dados)} > {_MAX_PDF_ENTRADA} bytes)",
+                    "aviso": "arquivo acima do teto NÃO é arquivo limpo",
+                    "achados": [_achado("pdf_acima_do_teto", "alta",
+                                        f"arquivo PDF ({len(dados)} bytes) excede o teto de leitura ({_MAX_PDF_ENTRADA} bytes)",
+                                        "tamanho")],
+                    "camada_profunda": TEM_CAMADA_PROFUNDA}
     except Exception as e:
         return {"ok": False, "suspeito": None, "exit_code": 2,
                 "erro": f"não foi possível ler como PDF: {e}",
@@ -2000,11 +2153,27 @@ def varrer_pdf(dados, profunda=False, caminho=None, detector=None, timeout_profu
     ja_acusados = {a["id"] for a in achados}
     comprimidos, textos, xmp, camada_txt, literais_pagina, estados_pagina = [], [], [], [], {}, {}
 
-    pre = [decodificar_stream(m.group(1)) for m in RE_STREAM.finditer(dados)
-           if mapa.objeto_em(m.start()) in mapa.comprimidos][:200]
+    problemas_stream = []
+    pre = []
+    restante_pre = _MAX_STREAM
+    for pos_pre, bruto_pre in iterar_streams(dados):
+        if len(pre) >= 200:
+            break
+        if mapa.objeto_em(pos_pre) not in mapa.comprimidos:
+            continue
+        if restante_pre <= 0:
+            problemas_stream.append(("stream_teto_excedido", pos_pre, "orçamento de ObjStm excedido"))
+            break
+        try:
+            dec_pre = decodificar_stream(bruto_pre, limite=restante_pre)
+        except _LimiteDescompressao as e:
+            problemas_stream.append(("stream_teto_excedido", pos_pre, f"ObjStm excedeu teto ({e})"))
+            break
+        restante_pre -= len(dec_pre)
+        pre.append(dec_pre)
     refs_off, nomes_off = _camadas_off([dados] + pre)
     opacidades = _opacidades([dados] + pre, mapa.corpos)
-    for pos, dec in _streams(dados):
+    for pos, dec in _streams(dados, problemas_stream):
         if mapa.objeto_em(pos) in mapa.comprimidos:
             comprimidos.append(dec)
 
@@ -2113,6 +2282,15 @@ def varrer_pdf(dados, profunda=False, caminho=None, detector=None, timeout_profu
     for a, lugares in invisiveis.values():
         onde = _texto_do_lugar(lugares)
         achados.append(_achado(a["id"], a["severidade"], f"{a['descricao']}; onde: {onde}", a["trecho"], onde))
+    for ident, pos_p, det in problemas_stream:
+        if ident not in ja_acusados:
+            ja_acusados.add(ident)
+            lugar = mapa.lugar_em(pos_p)
+            onde = _texto_do_lugar({lugar}) if lugar is not None else SEM_PAGINA
+            achados.append(_achado(
+                ident, "alta",
+                f"anomalia estrutural de stream PDF ({det}) — varredura fail-closed; onde: {onde}",
+                det[:80], onde))
 
 
     for onde, amostra in camada_txt:

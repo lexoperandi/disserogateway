@@ -194,12 +194,33 @@ def _gravar_cache(ano: int, pagina: dict, agora: float) -> None:
         pass
 
 
+def _validar_url_pinada(url: str) -> None:
+    partes = urllib.parse.urlsplit(str(url or "").strip())
+    if (partes.scheme.lower() != "https" or (partes.hostname or "").lower() != HOST_AASP
+            or partes.username is not None or partes.password is not None or "@" in (partes.netloc or "")
+            or partes.port not in (None, 443)):
+        raise NaoConsultado("url_fora_do_pin", "URL fora do pin oficial %s" % HOST_AASP)
+
+
+class _SemRedirectForaDoPin(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _validar_url_pinada(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def _baixar(url: str) -> tuple[int, str, bytes]:
     """(status, URL final, corpo). 404 volta como status; o resto que não é 200 é erro nomeado."""
+    _validar_url_pinada(url)
     pedido = urllib.request.Request(url, headers={"User-Agent": USER_AGENT,
                                                   "Accept": "text/html"})
     try:
-        with _urlopen(pedido, timeout=TIMEOUT, context=_contexto_tls()) as resposta:
+        if _urlopen is not urllib.request.urlopen:
+            ctx = _urlopen(pedido, timeout=TIMEOUT, context=_contexto_tls())
+        else:
+            opener = urllib.request.build_opener(
+                _SemRedirectForaDoPin(), urllib.request.HTTPSHandler(context=_contexto_tls()))
+            ctx = opener.open(pedido, timeout=TIMEOUT)
+        with ctx as resposta:
             return resposta.status, resposta.geturl(), resposta.read()
     except urllib.error.HTTPError as erro:
         if erro.code == 404:

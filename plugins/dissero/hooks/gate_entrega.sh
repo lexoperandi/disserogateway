@@ -10,12 +10,24 @@
 # STDIN (evento) é lido uma vez e repassado ao .py; STDOUT (decisão) preservado; STDERR do .py
 # suprimido, para traceback nunca virar contexto.
 export PYTHONUTF8=1
+# Ambiente herdado (Aikido 69680016): variáveis que mudam o que o Python carrega não chegam ao gate.
+unset PYTHONPATH PYTHONHOME PYTHONSTARTUP PYTHONINSPECT PYTHONUSERBASE LD_PRELOAD LD_AUDIT DYLD_INSERT_LIBRARIES
 # Lê o evento sem processo nem fork (read embutido; -d '' lê até o fim).
 IFS= read -r -d '' EV || :
 # RAIZ em cascata: CLAUDE_PLUGIN_ROOT, CODEX_PLUGIN_ROOT, pai do wrapper.
 RAIZ="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-$(dirname "$(dirname "$0")")}}"
 
+# CAMINHO RÁPIDO (21/12/2026): este hook roda em todo comando e em toda gravação. Fora de sessão ou caso do Dissero, sem
+# arquivo de documento e sem ferramenta do Dissero, não há peça a julgar: sai sem subir o Python.
+_ER="${BASH_SOURCE[0]%/*}/_escopo_rapido.sh"
+if [ -f "$_ER" ]; then
+  . "$_ER"; _dsr_escopo "$EV"
+  [ -n "$_DENTRO$_DOC$_USO$_COPIA" ] || exit 0
+fi
+
 bloquear() {
+  # Sem o gate, fora de sessão do Dissero, só a peça reconhecível fica retida (21/12/2026).
+  if [ -f "$_ER" ]; then [ -n "$_DENTRO$_DOCJ$_USO" ] || exit 0; fi
   shopt -s nocasematch
   case "$EV" in
     *.docx*|*wordprocessingml*|*google-apps.document*|*excelent*ssim*) ;;
@@ -53,6 +65,13 @@ PY=""; for _v in 1 2; do for _c in python3 python "py -3" /opt/homebrew/bin/pyth
 if [ -f "$RAIZ/hooks/_rodar_hook.py" ]; then _G=("$RAIZ/hooks/_rodar_hook.py" gate_entrega); else _G=("$RAIZ/hooks/gate_entrega.py"); fi
 # O gate escreve direto na saída, sem pipe nem captura em subshell (cada fork custa caro no
 # Windows). Saída != 0 continua bloqueando como antes.
-$PY "${_G[@]}" <<<"$EV" 2>/dev/null; RC=$?
+# Fora de sessão do Dissero e sem peça reconhecível, com vigia: máquina lenta não segura o comando (21/12/2026).
+if [ -f "$_ER" ] && [ -z "$_DENTRO$_USO$_DOCJ" ]; then
+  _dsr_vigia
+  "${_VG[@]}" $PY "${_G[@]}" <<<"$EV" 2>/dev/null; RC=$?
+  case "$RC" in 124|137|142) exit 0 ;; esac
+else
+  $PY "${_G[@]}" <<<"$EV" 2>/dev/null; RC=$?
+fi
 [ "$RC" -eq 0 ] || bloquear "o gate_entrega.py terminou com erro (saída $RC). Confira se o Python 3 roda (python --version), reinstale o plugin e repita o comando."
 exit 0

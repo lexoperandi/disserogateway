@@ -674,6 +674,8 @@ _NOME_DO_CAMPO = {
     "foro.cidade_assinatura": "a cidade onde você assina",
     "preferencias_operacionais.margem_protocolo_dias_uteis":
         "a margem de dias úteis antes do protocolo",
+    "preferencias_operacionais.metodo_padrao":
+        "o método padrão das peças (minuta rápida ou método completo)",
     "identidade_visual.cor_texto_hex": "a cor do texto do escritório",
     "identidade_visual.tamanho_corpo_pt": "o tamanho da letra do corpo",
     "identidade_visual.layout": "as medidas de página do escritório",
@@ -830,6 +832,11 @@ def validar(perfil):
     if margem is not None and (not isinstance(margem, bool)) and not (isinstance(margem, int) and margem >= 0):
         erros.append(f"{_nome_do_campo('preferencias_operacionais.margem_protocolo_dias_uteis')}"
                      f" deve ser um número inteiro de dias, zero ou mais")
+
+    metodo = _get(perfil, "preferencias_operacionais.metodo_padrao")
+    if metodo is not None and metodo not in METODOS_PADRAO:
+        erros.append(f"{_nome_do_campo('preferencias_operacionais.metodo_padrao')}"
+                     f" deve ser «rapida» ou «completo»")
 
     cor = _get(perfil, "identidade_visual.cor_texto_hex") or ""
     if not isinstance(cor, str) or (cor.lstrip("#")
@@ -2704,6 +2711,19 @@ def margem_protocolo(perfil):
     return _get(perfil, "preferencias_operacionais.margem_protocolo_dias_uteis", 2)
 
 
+
+
+
+
+METODOS_PADRAO = ("rapida", "completo")
+
+
+def metodo_padrao(perfil):
+    """«rapida», «completo» ou None (sem preferência válida no perfil)."""
+    v = _get(perfil, "preferencias_operacionais.metodo_padrao") if isinstance(perfil, dict) else None
+    return v if v in METODOS_PADRAO else None
+
+
 def tribunais_prioritarios(perfil):
     'A ordem de tribunais que a banca declarou para a pesquisa. Lista, possivelmente'
 
@@ -3234,12 +3254,40 @@ def _marca_e_legibilidade():
 TETO_PACOTE_BAIXADO = 1024 * 1024
 
 
+_HOST_PINADO_CANAL = "dissero.bfldevlabs.studio"
+
+
+def _validar_url_pinada(url, host_esperado=_HOST_PINADO_CANAL):
+    from urllib.parse import urlsplit
+    u = str(url or "").strip()
+    if not u or any(ch in u for ch in "\r\n\t "):
+        raise ValueError("URL fora do pin: caracteres inválidos")
+    p = urlsplit(u)
+    if p.scheme.lower() != "https" or not p.hostname:
+        raise ValueError("URL fora do pin: exige HTTPS e host válido")
+    if p.username is not None or p.password is not None or "@" in (p.netloc or ""):
+        raise ValueError("URL fora do pin: userinfo recusado")
+    if p.port not in (None, 443):
+        raise ValueError("URL fora do pin: porta fora do padrão")
+    if p.hostname.lower() != host_esperado.lower():
+        raise ValueError(f"URL fora do pin: host divergente de {host_esperado}")
+    return p.hostname.lower()
+
+
 def _baixar_pacote(url):
     import urllib.error
     import urllib.request
+
+    class _SemRedirectForaDoPin(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            _validar_url_pinada(newurl, _HOST_PINADO_CANAL)
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
     try:
+        _validar_url_pinada(url, _HOST_PINADO_CANAL)
         req = urllib.request.Request(url, headers={"User-Agent": "dsr-perfil/1.0"})
-        with urllib.request.urlopen(req, timeout=30) as r:
+        opener = urllib.request.build_opener(_SemRedirectForaDoPin())
+        with opener.open(req, timeout=30) as r:
             dados = r.read(TETO_PACOTE_BAIXADO + 1)
     except urllib.error.HTTPError as e:
         raise PerfilError(f"ETAPA BAIXAR — o endereço do timbrado não serviu (HTTP {e.code}); ele vale 15 minutos: "
@@ -3774,7 +3822,8 @@ CONECTORES_DA_CASA_INTEGRADOS = ("jurisprudenciaia",)
 CONECTORES_DA_CASA_FORA_DO_PERFIL = ("fons",)
 CONECTORES_DO_INVENTARIO = CONECTORES_DA_CASA + CONECTORES_DA_CASA_INTEGRADOS + CONECTORES_DA_CASA_FORA_DO_PERFIL + (
     "jusratio", "nous", "iajus", "juspilot", "jusia", "minutaia", "fundamentaia", "fidelia",
-    "jurisprudencias_ai", "exordial", "jurisconsulto", "wikijuridica", "mcp_ai")
+    "jurisprudencias_ai", "exordial", "jurisconsulto", "wikijuridica", "mcp_ai",
+    "advocacia_aberta")
 _RX_FONTE_RUN = re.compile(r'<w:rFonts\b[^>]*\bw:ascii="([^"]+)"')
 
 

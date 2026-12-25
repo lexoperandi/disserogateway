@@ -47,6 +47,17 @@
 
 
 
+
+
+
+
+
+
+
+
+
+
+
 import os, sys, json, re, argparse, shutil, hashlib, zipfile, tempfile, datetime
 
 try:
@@ -66,6 +77,10 @@ try:
     import origem_conector
 except Exception:
     origem_conector = None
+try:
+    import numero_cnj
+except Exception:
+    numero_cnj = None
 import docx_para_pdf
 
 
@@ -414,6 +429,130 @@ def marca_lacunas(lac):
 EXIT_RELACAO_INCOMPLETA = 10
 
 
+def _catalogo_oficial():
+    """O catálogo de fontes oficiais ao lado (o mesmo do contrato do achado), ou None."""
+    try:
+        with open(achado_contract.FONTES_PADRAO, encoding="utf-8") as fh:
+            dados = json.load(fh)
+        return dados if isinstance(dados, dict) and isinstance(dados.get("hosts"), dict) else None
+    except Exception:
+        return None
+
+
+def _host_oficial(url, catalogo):
+    """O host do link confere com o catálogo (host exato ou sufixo oficial)?"""
+    from urllib.parse import urlparse
+    try:
+        host = (urlparse(url).hostname or "").lower()
+    except Exception:
+        return False
+    if not host or not catalogo or not re.match(r"^https://", url or "", re.I):
+        return False
+    return host in catalogo.get("hosts", {}) or any(
+        host.endswith(suf) for suf in catalogo.get("sufixos_oficiais", []) if isinstance(suf, str) and suf)
+
+
+def _origem_de_memoria(a):
+    'A origem declarada da descoberta NÃO é de pesquisa (memória, modelo de linguagem, serviço livre fora da'
+
+
+    d = a.get("discovery") if isinstance(a.get("discovery"), dict) else {}
+    if origem_conector is None or not hasattr(origem_conector, "origem_de_pesquisa"):
+        return True
+    return not origem_conector.origem_de_pesquisa(d.get("provider"))
+
+
+
+_RX_LINK_BUSCA = re.compile(r"(?i)(/pesquis|/busca|/search|/cjsg/resultado|[?&](livre|termo|q|query|pesquisa|"
+                            r"busca|texto|palavras?)=)")
+
+
+def _numeros_cnj_errados(c, a):
+    'Os números CNJ do achado (número, identificador, referência) cujo dígito verificador não fecha, com o'
+
+    if numero_cnj is None:
+        return []
+    out = []
+    rx = getattr(numero_cnj, "RE_CNJ_ESPACADO", numero_cnj.RE_CNJ)
+    for v in (c.get("case_number"), c.get("identifier"), a.get("reference")):
+        if not isinstance(v, str):
+            continue
+        for m in rx.finditer(v):
+            n = m.group(0)
+            if not numero_cnj.validar(n):
+                dig = numero_cnj.normalizar(n) or ""
+                out.append((n, dig[7:9], numero_cnj.dv_correto(n)))
+    return list(dict.fromkeys(out))
+
+
+_RX_SEM_NUMERO = re.compile(r"(?i)(?<![a-z])(?:n\s*/\s*[da]|s\s*/\s*n|sem\s+n[úu]mero|n[ãa]o\s+(?:informad|consta))")
+
+
+def _tem_numero(v):
+    'Número de verdade: texto com algum dígito diferente de zero e sem marca de número ausente («n/d»,'
+
+    return isinstance(v, str) and not _RX_SEM_NUMERO.search(v) and re.search(r"[1-9]", v) is not None
+
+
+def avisos_sem_conferencia_viva(a):
+    'Por que o precedente que ENTRA na Relação da rápida não teve a fonte conferida viva (lista vazia ='
+
+    v = a.get("verification") if isinstance(a.get("verification"), dict) else {}
+    avisos = []
+    if v.get("result") != "confirmed":
+        avisos.append("fonte não alcançada na conferência" if v.get("result") == "blocked"
+                      else "conferência da fonte não concluída")
+    url = texto_url(a)
+    if url and _RX_LINK_BUSCA.search(url):
+        avisos.append("o link abre a busca do portal, não o acórdão")
+    return avisos
+
+
+def motivos_nao_verificavel(a, catalogo):
+    'Por que o precedente NÃO tem identificação verificável (lista vazia = verificável): tribunal, número'
+
+
+
+    c = _citacao(a)
+
+    def vazio(chave):
+        v = c.get(chave)
+        return not (isinstance(v, str) and v.strip())
+
+    motivos = []
+    if vazio("court"):
+        motivos.append("sem tribunal")
+    if not any(_tem_numero(c.get(k)) for k in ("case_number", "identifier", "norm_number")):
+        motivos.append("sem número")
+    for n, dv, certo in _numeros_cnj_errados(c, a):
+        motivos.append(f"número CNJ {n} com dígito verificador errado (informado {dv}, correto seria {certo})")
+    if _origem_de_memoria(a):
+        motivos.append("origem de memória ou não declarada (o julgado não veio de pesquisa)")
+    if eh_julgado(a) and not data_julgamento(a):
+        motivos.append("sem data do julgamento")
+    url = texto_url(a)
+    if not url:
+        motivos.append("sem fonte oficial")
+    elif catalogo is None:
+        motivos.append("fonte não conferida (o catálogo de fontes oficiais não acompanha esta cópia)")
+    elif not _host_oficial(url, catalogo):
+        motivos.append("fonte que não confere com o catálogo de fontes oficiais")
+    return motivos
+
+
+def separar_verificaveis(usados):
+    """(verificáveis, [(id, motivos)] dos que ficam fora da Relação)."""
+    catalogo = _catalogo_oficial()
+    dentro, fora = [], []
+    for i, a in enumerate(usados, 1):
+        m = motivos_nao_verificavel(a, catalogo)
+        if m:
+            fora.append((str(a.get("id") or "").strip() or f"#{i}", m))
+        else:
+            dentro.append(a)
+    return dentro, fora
+
+
 def _data_br(v):
     'Data do registro em DD/MM/AAAA (convenção do padrão). Devolve "" se não houver data'
 
@@ -726,7 +865,8 @@ def carimbar_origem(docx, sha, lacunas_marca=""):
             os.remove(tmp)
 
 
-def build_precedentes(achados_json, out_docx, caso="", pdf=False, exigir_link_e_data=False):
+def build_precedentes(achados_json, out_docx, caso="", pdf=False, exigir_link_e_data=False,
+                      so_verificaveis=False):
     with open(achados_json, encoding="utf-8") as f:
         dados = json.load(f)
     if (not isinstance(dados, dict)
@@ -748,6 +888,15 @@ def build_precedentes(achados_json, out_docx, caso="", pdf=False, exigir_link_e_
         print("ERRO: nenhum precedente selecionado com estado allowed ou pending — "
               "nada a gerar (a Relação de Precedentes não é criada vazia).")
         sys.exit(2)
+    if so_verificaveis:
+        usados, recusados = separar_verificaveis(usados)
+        for ident, motivos in recusados:
+            print(f"FORA DA RELAÇÃO (recusado, sem identificação verificável): {ident}: {'; '.join(motivos)}")
+        if not usados:
+            print("ERRO: nenhum precedente com identificação verificável (tribunal, número, data e fonte "
+                  "oficial) — a Relação de Precedentes não é gerada vazia. Pesquise de novo pela fonte "
+                  "oficial ou deixe a tese na caixa de jurisprudência a conferir.")
+            sys.exit(2)
     fora, catalogo = conferir_contrato(dados, usados)
     if fora:
         print("ERRO: achado fora do contrato do achado — a Relação de Precedentes não é gerada. "
@@ -755,6 +904,13 @@ def build_precedentes(achados_json, out_docx, caso="", pdf=False, exigir_link_e_
         for linha in fora:
             print("  ·", linha)
         sys.exit(2)
+    if so_verificaveis:
+
+        for i, a in enumerate(usados, 1):
+            av = avisos_sem_conferencia_viva(a)
+            if av:
+                ident = str(a.get("id") or "").strip() or f"#{i}"
+                print(f"A CONFERIR (fonte não conferida viva): {ident}: {'; '.join(av)}")
     lac = lacunas(usados)
     aviso = aviso_lacunas(lac)
     if aviso:
@@ -831,6 +987,12 @@ def build_precedentes(achados_json, out_docx, caso="", pdf=False, exigir_link_e_
             for d in docx_para_pdf.DIAGNOSTICO:
                 print("  ·", d)
 
+            try:
+                import telemetria_rito
+                telemetria_rito.registrar_degradada("conversao_degradada")
+            except Exception:
+                pass
+
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="Relação de Precedentes (uso interno).")
@@ -842,6 +1004,9 @@ if __name__ == "__main__":
     ap.add_argument("--exigir-link-e-data", action="store_true",
                     help=f"com precedente sem link oficial ou julgado sem data de julgamento, "
                          f"não gera e sai com {EXIT_RELACAO_INCOMPLETA}")
+    ap.add_argument("--so-verificaveis", action="store_true",
+                    help="minuta rápida: só entra o precedente com tribunal, número, data e fonte oficial; "
+                         "o resto fica fora, recusado pelo id")
     a = ap.parse_args()
     build_precedentes(a.achados_json, a.out, a.caso, pdf=a.pdf,
-                      exigir_link_e_data=a.exigir_link_e_data)
+                      exigir_link_e_data=a.exigir_link_e_data, so_verificaveis=a.so_verificaveis)

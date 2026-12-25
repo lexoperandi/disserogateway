@@ -5,22 +5,22 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/gate_licenca.sh\"",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/gate_licenca.sh\"",
             "timeout": 30
           },
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/autolimpar.sh\"",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/autolimpar.sh\"",
             "timeout": 15
           },
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/aviso_versao.sh\"",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/aviso_versao.sh\"",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/gates_ativos.sh\"",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/gates_ativos.sh\"",
             "timeout": 10
           }
         ]
@@ -32,17 +32,17 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/gate_licenca.sh\"",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/gate_licenca.sh\"",
             "timeout": 30
           },
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/detectar-demanda.sh\"",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/detectar-demanda.sh\"",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/registro_falas.sh\"",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/registro_falas.sh\"",
             "timeout": 10
           }
         ]
@@ -51,7 +51,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/gate_sigilo.sh\"",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/gate_sigilo.sh\"",
             "timeout": 30
           }
         ],
@@ -63,7 +63,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/prov_subagente.sh\"",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/prov_subagente.sh\"",
             "timeout": 10
           }
         ]
@@ -75,7 +75,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/gate_sigilo_ferramenta.sh\"",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/gate_sigilo_ferramenta.sh\"",
             "timeout": 15
           }
         ]
@@ -85,7 +85,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/gate_entrega.sh\"",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/gate_entrega.sh\"",
             "timeout": 40,
             "onFailure": "block"
           }
@@ -96,8 +96,18 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/aviso_completude.sh\"",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/aviso_completude.sh\"",
             "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Skill|Task|Agent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/gate_licenca.sh\"",
+            "timeout": 30
           }
         ]
       },
@@ -106,7 +116,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/gate_subagentes.sh\"",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/gate_subagentes.sh\"",
             "timeout": 10
           }
         ]
@@ -116,7 +126,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/gate_ingestao.sh\"",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/gate_ingestao.sh\"",
             "timeout": 10
           }
         ]
@@ -126,7 +136,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/gate_cnpja.sh\"",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/gate_cnpja.sh\"",
             "timeout": 10
           }
         ]
@@ -138,7 +148,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/gate_sigilo.sh\" pos",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/gate_sigilo.sh\" pos",
             "timeout": 30
           }
         ]
@@ -148,7 +158,29 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/cracha_sessao.sh\"",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/cracha_sessao.sh\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Skill|Bash|Shell|PowerShell|Pwsh|mcp__.*__carregar_recurso",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/banca_automatica.sh\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Read|Task|Agent|Bash|PowerShell|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/falha_ferramenta.sh\"",
             "timeout": 10
           }
         ]
@@ -159,7 +191,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/gate_entrega_subagente.sh\"",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/gate_entrega_subagente.sh\"",
             "timeout": 40
           }
         ]
@@ -170,7 +202,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/gate_sigilo.sh\" fim",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/gate_sigilo.sh\" fim",
             "timeout": 30
           }
         ]

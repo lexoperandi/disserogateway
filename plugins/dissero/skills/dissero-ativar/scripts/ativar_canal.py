@@ -292,13 +292,35 @@ def ativar_por_login_http(origem: str, token_oauth: str, maquina: str, timeout=T
 
 
 
+    url = f"{str(origem).rstrip('/')}/mcp"
+    from urllib.parse import urlsplit as _urlsplit
+    _host_pinado = "dissero.bfldevlabs.studio"
+
+    def _validar_pin(u):
+        _u = str(u or "").strip()
+        if not _u or any(ch in _u for ch in "\r\n\t "):
+            raise ValueError("origem HTTP fora do pin: caracteres invalidos")
+        _p = _urlsplit(_u)
+        if (_p.scheme.lower() != "https" or not _p.hostname or _p.username is not None
+                or _p.password is not None or "@" in (_p.netloc or "") or _p.port not in (None, 443)):
+            raise ValueError("origem HTTP fora do pin: exige HTTPS sem userinfo e porta padrao")
+        if _p.hostname.lower() != _host_pinado:
+            raise ValueError(f"origem HTTP fora do pin: host divergente de {_host_pinado}")
+
+    class _SemRedirectForaDoPin(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            _validar_pin(newurl)
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    _validar_pin(url)
     corpo = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
              "params": {"name": "ativar_maquina", "arguments": {"maquina": str(maquina or "")[:80]}}}
-    req = urllib.request.Request(f"{origem.rstrip('/')}/mcp", data=json.dumps(corpo).encode("utf-8"), method="POST",
+    req = urllib.request.Request(url, data=json.dumps(corpo).encode("utf-8"), method="POST",
                                  headers={"Authorization": f"Bearer {token_oauth}", "Content-Type": "application/json",
                                           "Accept": "application/json, text/event-stream", "User-Agent": UA_CANAL})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        _opener = urllib.request.build_opener(_SemRedirectForaDoPin())
+        with _opener.open(req, timeout=timeout) as r:
             resp = json.loads(r.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         if e.code == 401:

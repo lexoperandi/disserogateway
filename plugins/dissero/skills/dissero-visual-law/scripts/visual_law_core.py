@@ -2562,7 +2562,7 @@ def indice_da_faixa(docx_path):
 
     try:
         with zipfile.ZipFile(docx_path) as z:
-            xml = z.read("word/document.xml").decode("utf-8", "replace")
+            xml = _ler_parte_segura(z, "word/document.xml").decode("utf-8", "replace")
     except Exception:
         return None
     alvo = _so_espaco(FAIXA_MINUTA_PENDENCIAS)
@@ -2780,6 +2780,19 @@ def pack(work_dir, out_docx):
     return out_docx
 
 
+_LIMITE_PARTE_DOCX = 32 * 1024 * 1024
+_RX_XML_PROIBIDO = re.compile(rb"<!\s*(?:DOCTYPE|ENTITY)\b", re.I)
+
+
+def _ler_parte_segura(z, nome, limite=_LIMITE_PARTE_DOCX):
+    """Parte OOXML com teto descomprimido e sem DOCTYPE/ENTITY (69679198)."""
+    with z.open(nome) as fh:
+        raw = fh.read(limite + 1)
+    if len(raw) > limite or _RX_XML_PROIBIDO.search(raw):
+        raise ValueError(f"parte {nome} recusada (teto ou DOCTYPE/ENTITY)")
+    return raw
+
+
 def validate_docx(docx_path):
     'Validação leve: zip íntegro, XML bem formado, partes essenciais,'
 
@@ -2797,7 +2810,15 @@ def validate_docx(docx_path):
         for n in names:
             if n.endswith((".xml", ".rels")):
                 try:
-                    ET.fromstring(z.read(n))
+                    with z.open(n) as fh:
+                        raw = fh.read(32 * 1024 * 1024 + 1)
+                    if len(raw) > 32 * 1024 * 1024:
+                        errors.append(f"parte {n} excede teto descomprimido (32 MiB)")
+                        continue
+                    if re.search(rb"<!\s*(?:DOCTYPE|ENTITY)\b", raw, re.I):
+                        errors.append(f"XML recusado {n}: DOCTYPE/ENTITY proibido")
+                        continue
+                    ET.fromstring(raw)
                 except ET.ParseError as e:
                     errors.append(f"XML malformado {n}: {e}")
 
@@ -2808,7 +2829,7 @@ def validate_docx(docx_path):
                              if n == "word/_rels/document.xml.rels"
                              or re.fullmatch(r"word/_rels/(header|footer)\d+\.xml\.rels", n))
         for rels_part in rels_parts:
-            rels = z.read(rels_part).decode("utf-8")
+            rels = _ler_parte_segura(z, rels_part).decode("utf-8")
             for m in re.finditer(r'Target="([^"]+)"', rels):
                 t = m.group(1)
                 if t.startswith(("http", "/")) or "TargetMode=\"External\"" in rels[max(0, m.start()-200):m.end()+200]:
@@ -2819,7 +2840,7 @@ def validate_docx(docx_path):
                     errors.append(f"relationship sem alvo: {resolved} (declarado em {rels_part})")
 
         if "[Content_Types].xml" in names:
-            ct = z.read("[Content_Types].xml").decode("utf-8")
+            ct = _ler_parte_segura(z, "[Content_Types].xml").decode("utf-8")
             for part, ctype in (("word/header1.xml", CT_HEADER),
                                 ("word/footer1.xml", CT_FOOTER)):
                 if part in names and f'PartName="/{part}"' not in ct:

@@ -516,11 +516,35 @@ def _mensagem_da_api(corpo):
     return str(dados.get("message") or "")[:300] if isinstance(dados, dict) else ""
 
 
+HOST_DJEN = "comunicaapi.pje.jus.br"
+
+
+def _validar_url_pinada(url):
+    partes = urllib.parse.urlsplit(str(url or "").strip())
+    if (partes.scheme.lower() != "https" or (partes.hostname or "").lower() != HOST_DJEN
+            or partes.username is not None or partes.password is not None or "@" in (partes.netloc or "")
+            or partes.port not in (None, 443)):
+        raise FalhaFonte("url_fora_do_pin", "URL fora do pin oficial %s." % HOST_DJEN)
+
+
+class _SemRedirectForaDoPin(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _validar_url_pinada(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def _baixar(url):
+    _validar_url_pinada(url)
     pedido = urllib.request.Request(url, headers={"User-Agent": USER_AGENT,
                                                   "Accept": "application/json"})
     try:
-        with _urlopen(pedido, timeout=TEMPO_LIMITE, context=ssl.create_default_context()) as resposta:
+        if _urlopen is not urllib.request.urlopen:
+            ctx = _urlopen(pedido, timeout=TEMPO_LIMITE, context=ssl.create_default_context())
+        else:
+            opener = urllib.request.build_opener(
+                _SemRedirectForaDoPin(), urllib.request.HTTPSHandler(context=ssl.create_default_context()))
+            ctx = opener.open(pedido, timeout=TEMPO_LIMITE)
+        with ctx as resposta:
             corpo = resposta.read()
             restante = resposta.headers.get("x-ratelimit-remaining")
     except urllib.error.HTTPError as erro:

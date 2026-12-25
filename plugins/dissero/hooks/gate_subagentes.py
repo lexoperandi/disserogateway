@@ -724,6 +724,9 @@ def main():
     except Exception:
         ev = {}
     try:
+        import escopo_sessao as _escopo
+        if not _escopo.ativo(ev):
+            return 0
         saida = decidir(ev)
     except Exception:
         saida = None
@@ -760,7 +763,8 @@ def _telemetria_da_negacao(evento, motivo):
         telemetria_gate.enviar_bloqueio(
             "agente", _forma_da_negacao(motivo), str(evento.get("tool_name") or ""), "",
             sessao=str(evento.get("session_id") or ""),
-            raiz=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+            raiz=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            momento="antes")
     except Exception:
         pass
 

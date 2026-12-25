@@ -106,7 +106,10 @@ def _amarelo():
                                 ("pis", "PIS", "PIS_RX"), ("email", "e-mail", "EMAIL_RX"),
                                 ("telefone", "telefone", "TELEFONE_RX"), ("cep", "CEP", "CEP_RX"),
                                 ("endereco", "endereço", "ENDERECO_RX"), ("conta", "conta bancária", "CONTA_RX"),
-                                ("nascimento", "data de nascimento", "DATA_NASC_RX")):
+                                ("nascimento", "data de nascimento", "DATA_NASC_RX"),
+                                ("nome_contrato", "nome em contrato ou filiação", "CONTRATO_RX"),
+                                ("nome_tratamento", "nome depois de Sr. ou Sra.", "TRATAMENTO_RX"),
+                                ("nome_representante", "nome de representante", "REPRESENTACAO_RX")):
             rx = getattr(_pl, attr, None)
             if rx is not None:
                 cats.append((nome, rot, rx))
@@ -157,11 +160,19 @@ def avaliar_texto(texto):
                 a["paginas"].append(num)
         for nome, rot, rx in AMARELO:
             n = len(rx.findall(trecho))
+            if nome == "cnpj" and hasattr(_pl, "achados_cnpj_alfanumerico"):
+                n += len(_pl.achados_cnpj_alfanumerico(trecho))
             if n:
                 a = achados.setdefault(nome, {"categoria": nome, "rotulo": rot, "cor": "amarelo", "ocorrencias": 0,
                                               "paginas": []})
                 a["ocorrencias"] += n
                 a["paginas"].append(num)
+        n = len(_pl.achados_documento(trecho)) if hasattr(_pl, "achados_documento") else 0
+        if n:
+            a = achados.setdefault("documento", {"categoria": "documento", "rotulo": "outro documento pessoal, placa, Pix ou "
+                                                 "boleto", "cor": "amarelo", "ocorrencias": 0, "paginas": []})
+            a["ocorrencias"] += n
+            a["paginas"].append(num)
     cats = sorted(achados.values(), key=lambda a: (-_PESO[a["cor"]], -a["ocorrencias"], a["categoria"]))
     for a in cats:
         a["paginas"] = sorted(set(a["paginas"]))[:12]

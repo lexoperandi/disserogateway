@@ -42,6 +42,28 @@ def gates_registrados(hooks):
     return nomes
 
 
+def superficie_com_aviso(env, raiz):
+    'O aviso so sai onde os hooks rodam sem aparecer: Cowork e sessao remota.'
+
+
+
+
+
+
+
+
+
+
+
+    entrada = str(env.get("CLAUDE_CODE_ENTRYPOINT") or "").strip().lower()
+    if str(env.get("CLAUDE_CODE_REMOTE") or "").strip().lower() in ("true", "1"):
+        return True
+    if entrada.startswith("remote") or "cowork" in entrada:
+        return True
+    partes = {parte.lower() for parte in Path(raiz).parts}
+    return bool(partes & {"rpm", "remote_cowork_plugins"})
+
+
 def mensagem(registrados):
     ativos = [rotulo for script, rotulo in ROTULOS if script in registrados]
     if not ativos:
@@ -58,7 +80,15 @@ def main():
     if (evento.get("source") or "startup") != "startup":
         return 0
     try:
+        import escopo_sessao
+        if not escopo_sessao.ativo(evento):
+            return 0
+    except Exception:
+        return 0
+    try:
         raiz = Path(os.environ.get("CLAUDE_PLUGIN_ROOT") or Path(__file__).resolve().parent.parent)
+        if not superficie_com_aviso(os.environ, raiz):
+            return 0
         hooks = json.loads((raiz / "hooks" / "hooks.json").read_text(encoding="utf-8"))
         msg = mensagem(gates_registrados(hooks))
     except Exception:

@@ -764,11 +764,20 @@ def _int(v):
         return None
 
 
+_RX_XML_PROIBIDO = re.compile(rb"<!\s*(?:DOCTYPE|ENTITY)\b", re.I)
+
+
+def _xml_seguro(raw):
+    if _RX_XML_PROIBIDO.search(raw):
+        raise ET.ParseError("XML com DOCTYPE/ENTITY recusado")
+    return ET.fromstring(raw)
+
+
 def _fontes_do_tema(z):
     if "word/theme/theme1.xml" not in z.dsr_indice:
         return {}
     try:
-        raiz = ET.fromstring(_ler(z, "word/theme/theme1.xml", LIMITE_PARTE))
+        raiz = _xml_seguro(_ler(z, "word/theme/theme1.xml", LIMITE_PARTE))
     except ET.ParseError:
         return {}
     out = {}
@@ -826,7 +835,7 @@ def _estilos(z, tema):
     if "word/styles.xml" not in z.dsr_indice:
         return {}, None
     try:
-        raiz = ET.fromstring(_ler(z, "word/styles.xml", LIMITE_PARTE))
+        raiz = _xml_seguro(_ler(z, "word/styles.xml", LIMITE_PARTE))
     except ET.ParseError:
         return {}, None
     corpo = {}
@@ -1011,11 +1020,42 @@ def texto_previa(previa):
     return "\n".join(l)
 
 
+_HOST_PINADO_CANAL = "dissero.bfldevlabs.studio"
+
+
+def _validar_url_pinada(url, host_esperado=_HOST_PINADO_CANAL):
+    from urllib.parse import urlsplit
+    u = str(url or "").strip()
+    if not u or any(ch in u for ch in "\r\n\t "):
+        raise ValueError("URL fora do pin: caracteres inválidos")
+    p = urlsplit(u)
+    if p.scheme.lower() != "https" or not p.hostname:
+        raise ValueError("URL fora do pin: exige HTTPS e host válido")
+    if p.username is not None or p.password is not None or "@" in (p.netloc or ""):
+        raise ValueError("URL fora do pin: userinfo recusado")
+    if p.port not in (None, 443):
+        raise ValueError("URL fora do pin: porta fora do padrão")
+    if p.hostname.lower() != host_esperado.lower():
+        raise ValueError(f"URL fora do pin: host divergente de {host_esperado}")
+    return p.hostname.lower()
+
+
+class _SemRedirectForaDoPin(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _validar_url_pinada(newurl, _HOST_PINADO_CANAL)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def enviar(url, dados):
+    try:
+        _validar_url_pinada(url, _HOST_PINADO_CANAL)
+    except ValueError:
+        return {"ok": False, "mensagem": "Endereço de envio recusado: origem fora do pin esperado."}
     req = urllib.request.Request(url, data=dados, method="POST",
                                  headers={"content-type": "application/zip", "user-agent": "dsr-extrator/1.0"})
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
+        opener = urllib.request.build_opener(_SemRedirectForaDoPin())
+        with opener.open(req, timeout=30) as r:
             return json.loads(r.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         try:

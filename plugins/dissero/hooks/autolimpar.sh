@@ -1,4 +1,5 @@
 #!/bin/bash
+export PYTHONUTF8=1
 # SessionStart: poda de órfãos e auto-cura de versão do plugin (ver autolimpar.py). Nunca
 # interrompe a sessão. Repassa o STDOUT do .py (aviso em additionalContext, quando houver) e
 # suprime o STDERR, para que traceback nunca vire contexto.
@@ -12,6 +13,13 @@
 # hook paga duas vezes, na sonda e na execução. Ele fica como último recurso, nunca excluído.
 # A pasta de cada candidato sai de um laço sobre o PATH só com builtins: `$(command -v ...)` abriria
 # um subshell por candidato, e numa máquina com criação de processo lenta cada um custa meio segundo.
+# Ambiente herdado (Aikido 69680016): variáveis que mudam o que o Python carrega não chegam ao gate.
+unset PYTHONPATH PYTHONHOME PYTHONSTARTUP PYTHONINSPECT PYTHONUSERBASE LD_PRELOAD LD_AUDIT DYLD_INSERT_LIBRARIES
+# Fora de sessão do Dissero, com vigia: a abertura do Claude não espera a máquina lenta (21/12/2026).
+IFS= read -r -d '' EV || :
+_VG=()
+_ER="${BASH_SOURCE[0]%/*}/_escopo_rapido.sh"
+if [ -f "$_ER" ]; then . "$_ER"; _dsr_escopo "$EV"; [ -n "$_DENTRO" ] || _dsr_vigia; fi
 _PYW() { _W=""; case "$1" in */*) _W="$1"; return ;; esac; local IFS=:; for _d in $PATH; do if [ -x "$_d/$1" ] || [ -x "$_d/$1.exe" ]; then _W="$_d/$1"; return; fi; done; }
 # Sonda com memória (16/11/2026): o interpretador que passou na sonda e o executável real dele
 # (sys.executable) ficam em ~/.dissero/python_ok; enquanto o atalho for o mesmo e o registro for mais
@@ -25,7 +33,7 @@ PY=""; for _v in 1 2; do for _c in python3 python "py -3" /opt/homebrew/bin/pyth
 if [ -n "$PY" ]; then
   # RAIZ em cascata: CLAUDE_PLUGIN_ROOT, CODEX_PLUGIN_ROOT, pai do wrapper.
   RAIZ="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-$(dirname "$(dirname "$0")")}}"
-  OUT="$($PY "$RAIZ/hooks/autolimpar.py" 2>/dev/null)"
+  OUT="$("${_VG[@]}" $PY "$RAIZ/hooks/autolimpar.py" <<<"$EV" 2>/dev/null)"
   [ -n "$OUT" ] && printf '%s\n' "$OUT"
 fi
 exit 0

@@ -77,6 +77,18 @@ def _pendencia(codigo, mensagem, **extra):
     return p
 
 
+_LIMITE_PARTE_DOCX = 32 * 1024 * 1024
+_RX_XML_PROIBIDO = re.compile(rb"<!\s*(?:DOCTYPE|ENTITY)\b", re.I)
+
+
+def _ler_parte_segura(z, nome, limite=_LIMITE_PARTE_DOCX):
+    with z.open(nome) as fh:
+        raw = fh.read(limite + 1)
+    if len(raw) > limite or _RX_XML_PROIBIDO.search(raw):
+        raise ET.ParseError("parte DOCX recusada (teto ou DOCTYPE/ENTITY)")
+    return raw
+
+
 def texto_da_peca(caminho):
     if not os.path.isfile(caminho):
         raise Entrada("peca_nao_encontrada", f"a peça não foi encontrada: {caminho}", 2)
@@ -86,7 +98,7 @@ def texto_da_peca(caminho):
             with zipfile.ZipFile(caminho) as z:
                 for nome in ("word/document.xml", "word/footnotes.xml", "word/endnotes.xml"):
                     try:
-                        xml = z.read(nome)
+                        xml = _ler_parte_segura(z, nome)
                     except KeyError:
                         if nome == "word/document.xml":
                             raise

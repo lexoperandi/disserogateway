@@ -39,12 +39,6 @@
 
 
 
-
-
-
-
-
-
 from __future__ import annotations
 
 import hashlib
@@ -262,103 +256,8 @@ def _arquivo_apagar(pasta: Path) -> bool:
         return False
 
 
-
-import hmac
-import secrets
-
-
-def _id_maquina(plataforma=None, executar=subprocess.run) -> bytes:
-    'O identificador estável desta máquina: `/etc/machine-id` (systemd) ou o do D-Bus no Linux; o'
-
-
-
-
-    if os.environ.get("DSR_COFRE_ID_MAQUINA"):
-        return os.environ["DSR_COFRE_ID_MAQUINA"].encode()
-    plataforma = plataforma or sys.platform
-    if plataforma == "darwin":
-        r = _rodar(executar, ["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"])
-        m = re.search(r'"IOPlatformUUID"\s*=\s*"([0-9A-Fa-f-]{36})"', (r.stdout or "") if r is not None else "")
-        return m.group(1).encode() if m else b""
-    for caminho in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
-        try:
-            v = Path(caminho).read_text(encoding="ascii").strip()
-        except (OSError, UnicodeDecodeError):
-            continue
-        if re.fullmatch(r"[0-9a-f]{32}", v):
-            return v.encode()
-    return b""
-
-
-def _uid() -> bytes:
-    return str(os.getuid() if hasattr(os, "getuid") else 0).encode()
-
-
-def _chaves(sal: bytes, id_maquina: bytes):
-    base = hmac.new(id_maquina, b"dissero-canal|" + _uid() + b"|" + sal, hashlib.sha256).digest()
-    return (hmac.new(base, b"cifra", hashlib.sha256).digest(),
-            hmac.new(base, b"etiqueta", hashlib.sha256).digest())
-
-
-def _fluxo(chave: bytes, nonce: bytes, n: int) -> bytes:
-    saida = b""
-    i = 0
-    while len(saida) < n:
-        saida += hmac.new(chave, nonce + i.to_bytes(8, "big"), hashlib.sha256).digest()
-        i += 1
-    return saida[:n]
-
-
-def cifrar(token: str, id_maquina: bytes) -> dict:
-    sal, nonce = secrets.token_bytes(16), secrets.token_bytes(16)
-    kc, ke = _chaves(sal, id_maquina)
-    claro = token.encode("ascii")
-    cifra = bytes(a ^ b for a, b in zip(claro, _fluxo(kc, nonce, len(claro))))
-    etiqueta = hmac.new(ke, b"v1" + sal + nonce + cifra, hashlib.sha256).hexdigest()
-    return {"v": 1, "sal": sal.hex(), "nonce": nonce.hex(), "cifra": cifra.hex(), "etiqueta": etiqueta}
-
-
-def decifrar(registro, id_maquina: bytes) -> str:
-    """O token, ou '' se o registro não é deste formato, foi alterado ou é de outra máquina."""
-    try:
-        sal, nonce = bytes.fromhex(registro["sal"]), bytes.fromhex(registro["nonce"])
-        cifra = bytes.fromhex(registro["cifra"])
-        if registro.get("v") != 1 or len(sal) != 16 or len(nonce) != 16 or not id_maquina:
-            return ""
-        kc, ke = _chaves(sal, id_maquina)
-        esperada = hmac.new(ke, b"v1" + sal + nonce + cifra, hashlib.sha256).hexdigest()
-        if not hmac.compare_digest(esperada, str(registro.get("etiqueta", ""))):
-            return ""
-        return bytes(a ^ b for a, b in zip(cifra, _fluxo(kc, nonce, len(cifra)))).decode("ascii")
-    except Exception:
-        return ""
-
-
-def _cifrado_gravar(pasta: Path, token, id_maquina: bytes):
-    pasta.mkdir(parents=True, exist_ok=True)
-    try:
-        os.chmod(pasta, 0o700)
-    except OSError:
-        pass
-    destino, provisorio = pasta / ARQUIVO_CIFRADO, pasta / (ARQUIVO_CIFRADO + ".novo")
-    fd = os.open(str(provisorio), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(json.dumps(cifrar(token, id_maquina)))
-    os.replace(provisorio, destino)
-    try:
-        os.chmod(destino, 0o600)
-    except OSError:
-        pass
-
-
-def _cifrado_ler(pasta: Path, id_maquina: bytes) -> str:
-    try:
-        return decifrar(json.loads((pasta / ARQUIVO_CIFRADO).read_text(encoding="utf-8")), id_maquina)
-    except (OSError, ValueError):
-        return ""
-
-
 def _cifrado_apagar(pasta: Path) -> bool:
+    """Apaga o arquivo legado maquina.cofre (reserva cifrada removida no lote 4 / 69680036)."""
     try:
         (pasta / ARQUIVO_CIFRADO).unlink()
         return True
@@ -367,15 +266,13 @@ def _cifrado_apagar(pasta: Path) -> bool:
 
 
 
-MSG_SEM_COFRE = ("nem o cofre do sistema nem a reserva cifrada estão disponíveis nesta máquina: não há "
-                 "Keychain desbloqueado ou chaveiro (Secret Service, secret-tool) na sessão, e o identificador da "
-                 "máquina (/etc/machine-id no Linux, IOPlatformUUID no macOS) não pôde ser lido. O "
-                 "plugin não guarda o token em arquivo de texto")
+MSG_SEM_COFRE = ("o cofre do sistema não está disponível nesta máquina (Keychain desbloqueado no macOS, "
+                 "Secret Service/secret-tool no Linux ou Gerenciador de Credenciais/DPAPI no Windows). "
+                 "O plugin não persiste o bearer em disco nem deriva chave de identificador da máquina")
 
 
 def gravar(token, *, alvo=None, pasta=None, plataforma=None, executar=subprocess.run) -> str:
-    "Grava o token no cofre do sistema, confere relendo, e devolve onde: 'windows', 'keychain',"
-
+    "Grava o token no cofre do sistema, confere relendo, e devolve onde: 'windows', 'keychain'"
 
 
     if not token_valido(token):
@@ -385,35 +282,34 @@ def gravar(token, *, alvo=None, pasta=None, plataforma=None, executar=subprocess
     plataforma = plataforma or sys.platform
     if plataforma == "win32":
         _win_gravar_conferido(alvo, token)
+        _cifrado_apagar(pasta)
         _arquivo_apagar(pasta)
         return "windows"
-    else:
-        try:
-            if plataforma == "darwin":
-                _mac_gravar(alvo, token, executar)
-                onde = "keychain"
-            elif _linux_gravar_chaveiro(alvo, token, executar):
-                onde = "chaveiro"
-            else:
-                raise CofreIndisponivel("sem chaveiro")
-            if ler(alvo=alvo, pasta=pasta, plataforma=plataforma, executar=executar) != token:
-                raise CofreIndisponivel("releitura")
-            _cifrado_apagar(pasta)
-        except CofreIndisponivel:
-            id_maq = _id_maquina(plataforma, executar)
-            if not id_maq:
-                raise CofreIndisponivel(MSG_SEM_COFRE) from None
-            _cifrado_gravar(pasta, token, id_maq)
-            onde = "cifrado"
-    if ler(alvo=alvo, pasta=pasta, plataforma=plataforma, executar=executar) != token:
-        raise CofreIndisponivel(f"o cofre ({onde}) aceitou a gravação, mas não devolveu o token na releitura")
+    try:
+        if plataforma == "darwin":
+            _mac_gravar(alvo, token, executar)
+            onde = "keychain"
+        elif _linux_gravar_chaveiro(alvo, token, executar):
+            onde = "chaveiro"
+        else:
+            raise CofreIndisponivel(MSG_SEM_COFRE)
+        if ler(alvo=alvo, pasta=pasta, plataforma=plataforma, executar=executar) != token:
+            raise CofreIndisponivel(MSG_SEM_COFRE)
+    except CofreIndisponivel:
+        _cifrado_apagar(pasta)
+        _arquivo_apagar(pasta)
+        raise CofreIndisponivel(MSG_SEM_COFRE) from None
+    _cifrado_apagar(pasta)
     _arquivo_apagar(pasta)
     return onde
 
 
 def ler(*, alvo=None, pasta=None, plataforma=None, executar=subprocess.run) -> str:
-    """O token do cofre, ou ''. Só devolve token de formato válido. NUNCA levanta."""
+    """O token do cofre do sistema, ou ''. Apaga maquina.cofre/maquina.token legados e nunca os lê."""
     alvo = _alvo(alvo)
+    p = _pasta(pasta)
+    _cifrado_apagar(p)
+    _arquivo_apagar(p)
     plataforma = plataforma or sys.platform
     try:
         if plataforma == "win32":
@@ -422,8 +318,6 @@ def ler(*, alvo=None, pasta=None, plataforma=None, executar=subprocess.run) -> s
             t = _mac_ler(alvo, executar)
         else:
             t = _linux_ler_chaveiro(alvo, executar)
-        if not token_valido(t) and plataforma != "win32":
-            t = _cifrado_ler(_pasta(pasta), _id_maquina(plataforma, executar))
     except Exception:
         t = ""
     return t if token_valido(t) else ""
@@ -449,51 +343,154 @@ def comando(plataforma=None) -> str:
     return COMANDO_WINDOWS if (plataforma or sys.platform) == "win32" else COMANDO_POSIX
 
 
+def _validar_pasta_segura(pasta: Path, criar: bool = False) -> None:
+    'Garante que a pasta helper não é symlink, pertence ao usuário atual e tem modo 0700 (POSIX).'
+
+    if os.path.islink(pasta):
+        raise CofreIndisponivel(f"pasta helper recusada por ser link simbólico: {pasta}")
+    if criar:
+        os.makedirs(pasta, mode=0o700, exist_ok=True)
+        if os.path.islink(pasta):
+            raise CofreIndisponivel(f"pasta helper recusada por ser link simbólico: {pasta}")
+    st = os.lstat(pasta)
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        raise CofreIndisponivel(f"pasta helper inválida: {pasta}")
+    if os.name == "posix":
+        if st.st_uid != os.getuid():
+            raise CofreIndisponivel(f"pasta helper pertence a outro usuário: {pasta}")
+        if stat.S_IMODE(st.st_mode) != 0o700:
+            os.chmod(pasta, 0o700)
+
+
+def _modo_auxiliar(nome: str) -> int:
+    return 0o700 if nome == SCRIPT_SH else 0o600
+
+
+def _gravar_por_cima(destino: Path, novo: bytes, modo: int = 0o600) -> None:
+    'Grava `novo` em `destino` via arquivo temporário criado com O_EXCL + rename atômico,'
+
+    if os.path.islink(destino):
+        raise PermissionError(f"destino auxiliar é link simbólico: {destino}")
+    if os.name == "posix" and destino.exists():
+        st = os.lstat(destino)
+        if st.st_uid != os.getuid():
+            raise PermissionError(f"destino auxiliar pertence a outro usuário: {destino}")
+    tmp = destino.parent / f".{destino.name}.{os.getpid()}.{time.time_ns()}.tmp"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(tmp), flags, modo)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(novo)
+            fh.flush()
+            try:
+                os.fsync(fh.fileno())
+            except OSError:
+                pass
+        if os.name == "posix":
+            os.chmod(tmp, modo)
+        if os.path.islink(destino):
+            raise PermissionError(f"destino auxiliar virou link simbólico: {destino}")
+        try:
+            os.replace(tmp, destino)
+        except PermissionError:
+            if os.name == "nt":
+                os.chmod(destino, stat.S_IWRITE | stat.S_IREAD)
+            else:
+                os.chmod(destino, stat.S_IMODE(os.lstat(destino).st_mode) | stat.S_IWUSR)
+            os.replace(tmp, destino)
+        if os.name == "posix":
+            os.chmod(destino, modo)
+    finally:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+
+
+def _aplicar_acl_windows(caminho: Path, eh_pasta: bool) -> None:
+    """Aplica ACL só-usuário + SYSTEM (SIDs independentes de idioma) no Windows via icacls.exe."""
+    if os.name != "nt":
+        return
+    try:
+        ps = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+             "[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value"],
+            capture_output=True, text=True, timeout=10,
+        )
+        sid = (ps.stdout or "").strip()
+        if ps.returncode != 0 or not sid.startswith("S-1-"):
+            return
+        permissao = f"*{sid}:(OI)(CI)F" if eh_pasta else f"*{sid}:F"
+        sistema = "*S-1-5-18:(OI)(CI)F" if eh_pasta else "*S-1-5-18:F"
+        subprocess.run(["icacls.exe", str(caminho), "/inheritance:r", "/grant:r", permissao, sistema],
+                       capture_output=True, timeout=10)
+    except Exception:
+        pass
+
+
 def instalar_auxiliares(pasta=None, origem=AQUI) -> list:
-    'Copia cabecalho.ps1 e cabecalho.sh para `pasta` (~/.dissero), onde o comando os procura.'
+    'Copia cabecalho.ps1, cabecalho.sh e cofre_maquina.py para `pasta` (~/.dissero) com modo'
+
 
     pasta = _pasta(pasta)
-    pasta.mkdir(parents=True, exist_ok=True)
+    _validar_pasta_segura(pasta, criar=True)
+    _cifrado_apagar(pasta)
+    _arquivo_apagar(pasta)
+    if os.name == "nt":
+        _aplicar_acl_windows(pasta, eh_pasta=True)
     feitos = []
     for nome in (SCRIPT_PS1, SCRIPT_SH, SCRIPT_MODULO):
         fonte = Path(origem) / nome
         if not fonte.is_file():
             continue
         destino = pasta / nome
+        if os.path.islink(destino):
+            raise CofreIndisponivel(f"arquivo auxiliar é link simbólico: {destino}")
+        modo = _modo_auxiliar(nome)
         novo = fonte.read_bytes()
-        if not destino.is_file() or destino.read_bytes() != novo:
-            _gravar_por_cima(destino, novo)
-            if nome == SCRIPT_SH:
-                try:
-                    os.chmod(destino, 0o755)
-                except OSError:
-                    pass
+        precisa = (not destino.is_file()) or destino.read_bytes() != novo
+        if precisa:
+            _gravar_por_cima(destino, novo, modo=modo)
+            if os.name == "nt":
+                _aplicar_acl_windows(destino, eh_pasta=False)
             feitos.append(destino)
+        elif os.name == "posix":
+            st = os.lstat(destino)
+            if st.st_uid != os.getuid():
+                raise CofreIndisponivel(f"arquivo auxiliar pertence a outro usuário: {destino}")
+            if stat.S_IMODE(st.st_mode) != modo:
+                os.chmod(destino, modo)
     return feitos
 
 
-def _gravar_por_cima(destino: Path, novo: bytes) -> None:
-    'Grava `novo` em `destino`, também quando ele está SOMENTE LEITURA (rodada 4, 27/10/2026): o'
-
-
-
-
-    try:
-        destino.write_bytes(novo)
-        return
-    except PermissionError:
-        if os.name == "nt":
-            os.chmod(destino, stat.S_IWRITE | stat.S_IREAD)
-        else:
-            os.chmod(destino, stat.S_IMODE(destino.stat().st_mode) | stat.S_IWUSR)
-    destino.write_bytes(novo)
-
-
 def auxiliares_presentes(pasta=None, origem=AQUI) -> bool:
-    """True quando o script do comando desta plataforma está em `pasta` e igual ao do plugin."""
+    'True quando o script do comando desta plataforma está em `pasta`, sem symlink, com dono e'
+
     nomes = (SCRIPT_PS1,) if sys.platform == "win32" else (SCRIPT_SH, SCRIPT_MODULO)
+    pasta = _pasta(pasta)
     try:
-        return all((_pasta(pasta) / n).read_bytes() == (Path(origem) / n).read_bytes() for n in nomes)
+        if os.path.islink(pasta):
+            return False
+        stp = os.lstat(pasta)
+        if not stat.S_ISDIR(stp.st_mode):
+            return False
+        if os.name == "posix":
+            if stp.st_uid != os.getuid() or (stat.S_IMODE(stp.st_mode) & 0o077) != 0:
+                return False
+        for n in nomes:
+            destino = pasta / n
+            if os.path.islink(destino):
+                return False
+            st = os.lstat(destino)
+            if not stat.S_ISREG(st.st_mode):
+                return False
+            if os.name == "posix":
+                if st.st_uid != os.getuid() or (stat.S_IMODE(st.st_mode) & 0o077) != 0:
+                    return False
+            if destino.read_bytes() != (Path(origem) / n).read_bytes():
+                return False
+        return True
     except OSError:
         return False
 
@@ -587,14 +584,7 @@ if __name__ == "__main__":
         except Exception:
             pass
     if sys.argv[1:] in (["-h"], ["--help"]):
-        print("uso: cofre_maquina.py --token\n"
-              "Imprime o token da reserva cifrada desta máquina (macOS e Linux sem Keychain ou chaveiro),\n"
-              "para o cabecalho.sh. Sem reserva, ou no Windows, sai 1 calado. Não lê o cofre do sistema.")
+        print("uso: cofre_maquina.py\n"
+              "O plugin não mantém reserva cifrada em arquivo nem entrega token pela linha de comando.")
         sys.exit(0)
-    if sys.argv[1:] == ["--token"] and sys.platform != "win32":
-        _t = _cifrado_ler(_pasta(), _id_maquina())
-        _t = _t if token_valido(_t) else ""
-        if _t:
-            sys.stdout.write(_t)
-            sys.exit(0)
     sys.exit(1)

@@ -108,8 +108,15 @@ EXIT_FALTA_ESCOLHA_OU_ETAPA = 9
 
 EXIT_MARCADOR_ANONIMIZACAO = 10
 TIPOS_MARCADOR_ANON = ("CPF", "CNPJ", "PIS", "CNJ", "OAB", "PESSOA", "LOCAL",
-                       "EMAIL", "TELEFONE", "CEP", "RG", "ENDERECO", "CONTA", "DATA_NASC", "REGISTRO")
-MARCADOR_ANON_RX = re.compile(r"\[(?:" + "|".join(TIPOS_MARCADOR_ANON) + r")_\d+\]")
+                       "EMAIL", "TELEFONE", "CEP", "RG", "ENDERECO", "CONTA", "DATA_NASC", "REGISTRO", "DOC_PESSOAL")
+
+
+_TIPOS_COMUNS_ANON = ("CONTA", "LOCAL", "REGISTRO", "TELEFONE")
+MARCADOR_ANON_RX = re.compile(
+    r"\\?\[\s*(?i:" + "|".join(TIPOS_MARCADOR_ANON).replace("_", r"[\s_\\\-–—]+") + r")\s*\\?_\s*\d+\s*\\?\]"
+    r"|\\?\[\s*(?:(?i:" + "|".join(t for t in TIPOS_MARCADOR_ANON if t not in _TIPOS_COMUNS_ANON).replace("_", r"[\s_\\\-–—]+") + r")|"
+    + "|".join(_TIPOS_COMUNS_ANON) + r")[\s\-–—]*\d{1,2}\s*\\?\]"
+    r"|(?<![^\W_])(?<![/\\\-])(?i:PESSOA|DATA\\?_NASC)\\?_\d+(?![^\W_]|\.\w)")
 
 
 
@@ -504,6 +511,10 @@ def build(md_path, out_docx, identidade=False, force=False, check_only=False,
 
 
     _perfil_peca = None
+
+
+
+    _perfil_recusado = None
     _escritorio_em_aberto = False
     if _pa is not None:
         try:
@@ -539,7 +550,10 @@ def build(md_path, out_docx, identidade=False, force=False, check_only=False,
                     identidade = False
                     pendencias.append((PENDENCIA_PADRAO_INCOMPLETO if _incompleto
                                        else PENDENCIA_ESCRITORIO, None))
+                else:
 
+
+                    _perfil_recusado = erro
         if _perfil and not identidade and escritorio_do_caso is not None:
             _perfil, _eid = escritorio_do_caso.visao_sem_recusa(_perfil, explicito=escritorio,
                                                                  modulo=_pa)
@@ -609,8 +623,16 @@ def build(md_path, out_docx, identidade=False, force=False, check_only=False,
         if _dispensados:
             print("Jusmanizer: dispensados pelo perfil (estilo_escrita.overrides): "
                   + ", ".join(sorted(_dispensados)))
-        _paras, _titulos = jusmanizer.paragrafos_prosa_markdown(src)
-        _jm = jusmanizer.analisar(_paras, titulos=_titulos, excluir=_dispensados)
+        _continuacoes = set()
+        _paras, _titulos = jusmanizer.paragrafos_prosa_markdown(src, continuacoes=_continuacoes)
+        _vetos = []
+        if _pa is not None:
+            try:
+                _vetos = _pa.marcas_proibidas()
+            except Exception:
+                _vetos = []
+        _jm = jusmanizer.analisar(_paras, titulos=_titulos, excluir=_dispensados,
+                                  continua=_continuacoes, vetos=_vetos)
         if _jm["ocorrencias"]:
             print(f"Jusmanizer: {_jm['veredito'].upper()} · {len(_jm['ocorrencias'])} ocorrência(s)")
             for o in _jm["ocorrencias"][:40]:
@@ -725,6 +747,14 @@ def build(md_path, out_docx, identidade=False, force=False, check_only=False,
         except Exception:
             pass
     core.definir_assinatura(_ass, ((_perfil or {}).get("advogado") or {}).get("nome"))
+
+
+    _ass_degradada = False
+    if _pa is not None and _ass is None:
+        try:
+            _ass_degradada = bool(_pa._get(_perfil, "identidade_visual.assinatura"))
+        except Exception:
+            _ass_degradada = False
     _faixa_esperada_em = None
     if minuta_pendencias:
 
@@ -809,7 +839,17 @@ def build(md_path, out_docx, identidade=False, force=False, check_only=False,
             shutil.rmtree(work, ignore_errors=True)
             work = core.dir_de_trabalho("dsrvl_build_")
             identidade = False
-            if _perfil:
+            if _perfil and _perfil_recusado is not None:
+
+
+                pendencias.append(("o perfil do advogado desta sessão está incompleto ou não confere com o "
+                                   "do servidor, e o timbrado não foi aplicado: a peça saiu sem cabeçalho e "
+                                   "rodapé; carregue o perfil do advogado de novo antes da peça final", None))
+                print(f"  detalhe para o assistente: o perfil foi recusado ({_perfil_recusado}); carregar de novo resolve "
+                      "cópia divergente, e perfil que o próprio servidor recusa pede correção no cadastro do advogado.")
+                if _pa is not None and hasattr(_pa, "registrar_degradada"):
+                    _pa.registrar_degradada("perfil_ausente")
+            elif _perfil:
 
 
                 pendencias.append(("não consegui carregar o timbrado do escritório nesta sessão: a peça saiu "
@@ -857,6 +897,9 @@ def build(md_path, out_docx, identidade=False, force=False, check_only=False,
 
 
         _marcar_saida_do_rito(out_docx)
+
+        if _ass_degradada and identidade and hasattr(_pa, "registrar_degradada"):
+            _pa.registrar_degradada("assinatura_ausente")
         n_tbl = body_xml.count("<w:tbl>")
         n_p = body_xml.count("<w:p>")
         print(f"OK → {out_docx} | {n_p} parágrafos, {n_tbl} elementos estruturais, "

@@ -220,6 +220,8 @@ CONECTORES = {
                      "assinaturas": (), "capacidades": ("descoberta_jurisprudencia",)},
     "mcp_ai": {"rotulo": "MCP.ai Jurisprudência — terceiro, ferramentas não confirmadas", "casa": False,
                "assinaturas": (), "capacidades": ("descoberta_jurisprudencia",)},
+    "advocacia_aberta": {"rotulo": "Advocacia Aberta — terceiro, ferramentas não confirmadas", "casa": False,
+                         "assinaturas": (), "capacidades": ("descoberta_jurisprudencia",)},
 }
 
 

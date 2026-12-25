@@ -262,6 +262,12 @@ def main():
         evento = json.loads(raw) if raw and raw.strip() else {}
     except Exception:
         evento = {}
+    try:
+        import escopo_sessao as _escopo
+        if not _escopo.ativo(evento):
+            return 0
+    except Exception:
+        pass
     registrar(evento)
     return 0
 

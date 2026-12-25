@@ -43,6 +43,7 @@
 
 
 
+
 import sys, os, re, json, math, tempfile, argparse, zipfile, contextlib, subprocess
 import xml.etree.ElementTree as ET
 
@@ -174,6 +175,21 @@ def _texto_paragrafo(p):
     return "".join(partes)
 
 
+_LIMITE_PARTE_DOCX = 32 * 1024 * 1024
+_RX_XML_PROIBIDO = re.compile(rb"<!\s*(?:DOCTYPE|ENTITY)\b", re.I)
+
+
+def _ler_parte_segura(z, nome, limite=_LIMITE_PARTE_DOCX):
+    """Lê parte OOXML com teto de bytes descomprimidos e sem DOCTYPE/ENTITY (fail-closed)."""
+    with z.open(nome) as fh:
+        raw = fh.read(limite + 1)
+    if len(raw) > limite:
+        raise ValueError(f"parte {nome} excede o teto descomprimido de {limite} bytes")
+    if _RX_XML_PROIBIDO.search(raw):
+        raise ValueError(f"parte {nome} contem DOCTYPE/ENTITY proibido")
+    return raw
+
+
 def extrair_ooxml(caminho, saida):
     '.docx/.docm -> texto, so com a stdlib. Percorre o CORPO em ordem: paragrafo vira'
 
@@ -187,9 +203,11 @@ def extrair_ooxml(caminho, saida):
             if "word/document.xml" not in nomes:
                 return False, ("pacote OOXML sem word/document.xml (arquivo corrompido ou "
                                "nao e um documento do Word)"), None
-            xml = z.read("word/document.xml")
+            xml = _ler_parte_segura(z, "word/document.xml")
     except zipfile.BadZipFile:
         return False, "arquivo nao e um pacote OOXML valido (zip ilegivel)", None
+    except ValueError as e:
+        return False, "parte OOXML recusada: %s" % e, None
     except Exception as e:
         return False, "falha ao abrir o .docx: %s" % e, None
 
@@ -805,6 +823,13 @@ def main():
         codigo, resposta = extrair_pdf(args.arquivo, args.saida, base, args.pdftotext)
         _imprimir(resposta)
         return codigo
+
+    if ext == ".pjc":
+        import sonda_documento
+        _imprimir({"ok": False, "motor": "nenhum", "motivo_codigo": "rota_auditor_pjc",
+                   "erro": sonda_documento.MOTIVO_PJC,
+                   "comando_sugerido": sonda_documento.comando_auditor_pjc(args.arquivo)})
+        return 2
 
     _imprimir({"ok": False, "motor": "nenhum",
                "erro": ("formato %s sem rota local: salve como PDF ou .docx (Word ou "

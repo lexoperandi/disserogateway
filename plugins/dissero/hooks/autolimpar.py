@@ -29,8 +29,8 @@
 
 
 
-import json, os, sys, tempfile, shutil
-from pathlib import Path
+import json, os, stat, sys, tempfile, shutil
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 PROTEGE_PREFIXO = (".claude-plugin/",)
 PROTEGE_EXATO = {"hooks/hooks.json", "hooks/autolimpar.sh", "hooks/autolimpar.py",
@@ -65,12 +65,67 @@ def _ver_tuple(s):
         return None
 
 
+def _rel_valido(rel):
+    'Entrada de fileset aceitável: caminho RELATIVO em barras normais, sem subir de pasta.'
+
+
+
+    if not isinstance(rel, str) or not rel:
+        return False
+    if "\x00" in rel or "\\" in rel or ":" in rel or rel.startswith("/"):
+        return False
+    if PurePosixPath(rel).is_absolute():
+        return False
+    pw = PureWindowsPath(rel)
+    if pw.drive or pw.root:
+        return False
+    return all(p not in ("", ".", "..") for p in rel.split("/"))
+
+
 def _ler_fileset(base):
+    'Fileset validado. Basta UMA entrada inválida para o manifesto inteiro ser recusado'
+
     try:
-        fs = set(json.loads((base / ".claude-plugin" / "fileset.json").read_text("utf-8")))
+        bruto = json.loads((base / ".claude-plugin" / "fileset.json").read_text("utf-8"))
+        if not isinstance(bruto, list) or not all(_rel_valido(r) for r in bruto):
+            return None
+        fs = set(bruto)
         return fs if len(fs) >= MIN_FILESET else None
     except Exception:
         return None
+
+
+def _e_ligacao(p):
+    'Symlink ou junção (mount point do NTFS), sem seguir. Não usa `Path.is_junction` (só no'
+
+
+    try:
+        if os.path.islink(p):
+            return True
+        tag = getattr(os.lstat(p), "st_reparse_tag", 0)
+    except OSError:
+        return False
+    return bool(tag) and tag in (getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003),
+                                 getattr(stat, "IO_REPARSE_TAG_SYMLINK", 0xA000000C))
+
+
+def _contido(raiz_real, p, raiz=None):
+    '`p` não é ligação e o caminho real dele (realpath resolve symlink e junção em TODOS os'
+
+
+
+
+
+
+    try:
+        if raiz is not None and os.path.normcase(os.path.abspath(str(p))) == \
+                os.path.normcase(os.path.abspath(str(raiz))):
+            return os.path.normcase(os.path.realpath(str(p))) == os.path.normcase(raiz_real)
+        if _e_ligacao(p):
+            return False
+        return os.path.commonpath([raiz_real, os.path.realpath(str(p))]) == raiz_real
+    except (OSError, ValueError):
+        return False
 
 
 def _rpm_root():
@@ -160,8 +215,17 @@ def _copia_atomica(src, dst):
 def _podar_orfaos(base, manter):
     'Remove arquivos shipáveis de `base` que NÃO estão em `manter` (fileset) nem protegidos.'
 
+
+
+
     removidos = []
-    for f in list(base.rglob("*")):
+    base_real = os.path.realpath(str(base))
+    arquivos, pastas = [], []
+    for raiz_w, dirnames, filenames in os.walk(str(base), followlinks=False):
+        dirnames[:] = [d for d in dirnames if not _e_ligacao(os.path.join(raiz_w, d))]
+        pastas.extend(Path(raiz_w) / d for d in dirnames)
+        arquivos.extend(Path(raiz_w) / n for n in filenames)
+    for f in arquivos:
         if not f.is_file():
             continue
         rel = f.relative_to(base).as_posix()
@@ -175,12 +239,16 @@ def _podar_orfaos(base, manter):
             continue
         if not rel.endswith(TIPOS):
             continue
+        if not _contido(base_real, f):
+            continue
         try:
             f.unlink()
             removidos.append(rel)
         except OSError:
             pass
-    for d in sorted((p for p in base.rglob("*") if p.is_dir()), key=lambda p: -len(p.parts)):
+    for d in sorted(pastas, key=lambda p: -len(p.parts)):
+        if not _contido(base_real, d):
+            continue
         try:
             next(d.iterdir())
         except StopIteration:
@@ -210,19 +278,40 @@ def _log(base, texto):
 def _curar(base, fonte, fonte_fileset, v_base, v_fonte):
     'Espelha a fonte na sessão: copia (atômico) cada arquivo shipável do fileset da fonte que'
 
-    copiados = 0
+    copiados, pulados = 0, []
+    fonte_real, base_real = os.path.realpath(str(fonte)), os.path.realpath(str(base))
+    _MANIFESTO = ".claude-plugin/plugin.json"
+
+    def _espelhar(rel, src, dst):
+
+
+
+
+        if not _contido(fonte_real, src, fonte) or not _contido(base_real, dst.parent, base):
+            pulados.append(rel)
+            return 0
+        if (dst.exists() or _e_ligacao(dst)) and not _contido(base_real, dst, base):
+            pulados.append(rel)
+            return 0
+        if not src.is_file():
+            return 0
+        if _copia_atomica(src, dst):
+            return 1
+        pulados.append(rel)
+        return 0
+
     for rel in fonte_fileset:
-        if any(rel.startswith(p) for p in PROTEGE_PREFIXO):
-            src = fonte / rel
-        elif rel.endswith(TIPOS):
-            src = fonte / rel
-        else:
+        if rel == _MANIFESTO:
             continue
-        if src.is_file() and _copia_atomica(src, base / rel):
-            copiados += 1
+        if any(rel.startswith(p) for p in PROTEGE_PREFIXO) or rel.endswith(TIPOS):
+            copiados += _espelhar(rel, fonte / rel, base / rel)
+
+
+    if _MANIFESTO in fonte_fileset and not pulados:
+        copiados += _espelhar(_MANIFESTO, fonte / _MANIFESTO, base / _MANIFESTO)
     removidos = _podar_orfaos(base, fonte_fileset)
     v_agora = _ler_versao(base)
-    if v_agora == v_fonte:
+    if v_agora == v_fonte and not pulados:
         _log(base, "auto-cura %s -> %s: %d arquivo(s) copiado(s), %d orfao(s) podado(s)."
              % (v_base, v_fonte, copiados, len(removidos)))
 
@@ -233,8 +322,8 @@ def _curar(base, fonte, fonte_fileset, v_base, v_fonte):
                 "Se persistir, reinstale o plugin ou limpe o cache do 'rpm'."
                 % (v_base, v_fonte, v_fonte))
     else:
-        _log(base, "auto-cura INCOMPLETA %s -> %s (versao ainda %s; %d copiado(s))."
-             % (v_base, v_fonte, v_agora, copiados))
+        _log(base, "auto-cura INCOMPLETA %s -> %s (versao ainda %s; %d copiado(s); %d pulado(s)):\n%s"
+             % (v_base, v_fonte, v_agora, copiados, len(pulados), "\n".join(pulados)))
         _emitir("[dissero] Sessão defasada: carregou %s, fonte é %s, e NÃO consegui curar a "
                 "cópia (versão no disco ainda %s). Reinstale o plugin ou limpe o cache do 'rpm' "
                 "e abra sessão nova." % (v_base, v_fonte, v_agora))

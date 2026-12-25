@@ -144,9 +144,28 @@ def montar_url(urn: Any, tipo_documento: str = "maior-detalhe") -> str:
     return f"{BASE}?urn={urllib.parse.quote(urn, safe=':;-')}&tipo_documento={tipo_documento}"
 
 
+HOST_NORMAS_LEG = "normas.leg.br"
+
+
+def _validar_url_pinada(url: str) -> None:
+    partes = urllib.parse.urlsplit(str(url or "").strip())
+    if (partes.scheme.lower() != "https" or (partes.hostname or "").lower() != HOST_NORMAS_LEG
+            or partes.username is not None or partes.password is not None or "@" in (partes.netloc or "")
+            or partes.port not in (None, 443)):
+        raise NormasLegError("url_fora_do_pin", f"URL fora do pin oficial {HOST_NORMAS_LEG}")
+
+
+class _SemRedirectForaDoPin(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _validar_url_pinada(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def _buscar_http(url: str, *, timeout: int = 120) -> bytes:
+    _validar_url_pinada(url)
     req = urllib.request.Request(url, headers={"Accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as resposta:
+    opener = urllib.request.build_opener(_SemRedirectForaDoPin())
+    with opener.open(req, timeout=timeout) as resposta:
         return resposta.read()
 
 

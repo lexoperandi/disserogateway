@@ -675,11 +675,44 @@ def ler_token(cofre=None) -> str:
         return ""
 
 
+_HOST_PINADO_CANAL = "dissero.bfldevlabs.studio"
+
+
+def _validar_url_pinada(url, host_esperado=None):
+    from urllib.parse import urlsplit
+    u = str(url or "").strip()
+    if not u or any(ch in u for ch in "\r\n\t "):
+        raise ValueError("URL fora do pin: caracteres inválidos")
+    p = urlsplit(u)
+    if p.scheme.lower() != "https" or not p.hostname:
+        raise ValueError("URL fora do pin: exige HTTPS e host válido")
+    if p.username is not None or p.password is not None or "@" in (p.netloc or ""):
+        raise ValueError("URL fora do pin: userinfo recusado")
+    if p.port not in (None, 443):
+        raise ValueError("URL fora do pin: porta fora do padrão")
+    host = p.hostname.lower()
+    if host_esperado is not None and host != host_esperado.lower():
+        raise ValueError(f"URL fora do pin: host {host} divergente de {host_esperado}")
+    return host
+
+
+class _SemRedirectForaDoPin(urllib.request.HTTPRedirectHandler):
+    def __init__(self, host_esperado):
+        self._host = host_esperado
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _validar_url_pinada(newurl, self._host)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def validar_http(origem, token):
-    req = urllib.request.Request(f"{origem.rstrip('/')}/licenca",
+    url = f"{str(origem).rstrip('/')}/licenca"
+    _validar_url_pinada(url, _HOST_PINADO_CANAL)
+    req = urllib.request.Request(url,
                                  headers={"Authorization": f"Bearer {token}", "User-Agent": UA_CANAL})
     try:
-        with urllib.request.urlopen(req, timeout=8) as r:
+        opener = urllib.request.build_opener(_SemRedirectForaDoPin(_HOST_PINADO_CANAL))
+        with opener.open(req, timeout=8) as r:
             return json.loads(r.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         if e.code in (401, 403):
@@ -707,8 +740,25 @@ def validar_e_guardar_cracha(token, validar):
     return r
 
 
-def avaliar(estado, token, agora, validar, cache_s=CACHE_S, tolerancia_s=TOLERANCIA_S) -> dict:
-    'Decide se esta maquina esta licenciada agora. PURA dado `validar`.'
+def _cracha_util_real(agora):
+    'O crachá da pasta comum ainda serve? (caso CR-6). Pela telemetria do próprio plugin; sem ela,'
+
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import telemetria_gate
+        return telemetria_gate.cracha_util("", agora=agora)
+    except Exception:
+        return True
+
+
+def avaliar(estado, token, agora, validar, cache_s=CACHE_S, tolerancia_s=TOLERANCIA_S, cracha_util=None) -> dict:
+    'Decide se esta maquina esta licenciada agora. PURA dado `validar` e `cracha_util`.'
+
+
+
+
+
+
 
 
     estado = dict(estado or {})
@@ -718,7 +768,25 @@ def avaliar(estado, token, agora, validar, cache_s=CACHE_S, tolerancia_s=TOLERAN
     mesma = estado.get("token_marca") == marca(token)
     ultima = estado.get("validada_em") or 0
     if mesma and estado.get("ok") and agora - ultima < cache_s:
-        return {**estado, "motivo": "cache"}
+        try:
+            serve = cracha_util is None or bool(cracha_util(agora))
+        except Exception:
+            serve = True
+        try:
+            tentado = float(estado.get("cracha_tentado_em") or 0)
+        except (TypeError, ValueError):
+            tentado = 0.0
+        if serve or agora - tentado < cache_s:
+            return {**estado, "motivo": "cache"}
+        try:
+            r = validar(token)
+            return {"ok": True, "motivo": "validada", "validada_em": agora, "tenant": r.get("tenant"),
+                    "token_marca": marca(token), "cracha_tentado_em": agora}
+        except PermissionError as e:
+            return {"ok": False, "motivo": "revogada" if str(e) == "403" else "invalida",
+                    "validada_em": agora, "tenant": None, "token_marca": marca(token)}
+        except Exception:
+            return {**estado, "motivo": "cache", "cracha_tentado_em": agora}
     try:
         r = validar(token)
         return {"ok": True, "motivo": "validada", "validada_em": agora, "tenant": r.get("tenant"),
@@ -864,13 +932,16 @@ def _post_mcp(origem, token_oauth, nome, argumentos, timeout):
 
 
 
+    url = f"{str(origem).rstrip('/')}/mcp"
+    _validar_url_pinada(url, _HOST_PINADO_CANAL)
     corpo = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": nome, "arguments": argumentos}}
-    req = urllib.request.Request(f"{str(origem).rstrip('/')}/mcp", data=json.dumps(corpo).encode("utf-8"),
+    req = urllib.request.Request(url, data=json.dumps(corpo).encode("utf-8"),
                                  method="POST",
                                  headers={"Authorization": f"Bearer {token_oauth}", "Content-Type": "application/json",
                                           "Accept": "application/json, text/event-stream", "User-Agent": UA_CANAL})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        opener = urllib.request.build_opener(_SemRedirectForaDoPin(_HOST_PINADO_CANAL))
+        with opener.open(req, timeout=timeout) as r:
             return json.loads(r.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         if e.code == 401:
@@ -1081,11 +1152,10 @@ def manter_canal(settings=SETTINGS, origem=ORIGEM, raiz=None, trava=None, pasta=
                 marca_p, marca_d = ac.consolidar_marcas(pasta_marcas, settings)
         feito = None
         if marca_p is not None and e == bloco:
-            gravada = max(ac.instante_marca(marca_d.get("desde")), ac.instante_marca(marca_d.get("gravada_em")))
             if marca_d.get("desistida"):
 
                 ac._apagar(marca_p)
-            elif fonte_sessao == "startup" and agora - gravada >= FOLGA_CONFIRMACAO_S:
+            elif _pendencia_vencida(ac, marca_d, fonte_sessao, agora):
 
                 ac._apagar(marca_p)
             elif _tem_falhas(ac, marca_d):
@@ -1150,6 +1220,35 @@ def manter_canal(settings=SETTINGS, origem=ORIGEM, raiz=None, trava=None, pasta=
         return feito or ("registro" if reg == "reconciliado" else None)
     except Exception:
         return None
+
+
+def _pendencia_vencida(ac, marca_d, fonte_sessao, agora) -> bool:
+    'A declaração pendente pode ser confirmada: SessionStart de processo novo (`startup`) passadas'
+
+    gravada = max(ac.instante_marca(marca_d.get("desde")), ac.instante_marca(marca_d.get("gravada_em")))
+    return fonte_sessao == "startup" and agora - gravada >= FOLGA_CONFIRMACAO_S
+
+
+def confirmar_declaracao(settings=SETTINGS, origem=ORIGEM, raiz=None, pasta=None, fonte_sessao=None,
+                         agora=None) -> bool:
+    'Só a CONFIRMAÇÃO do `manter_canal`, para a abertura fora do escopo (`abertura_fora_do_escopo`):'
+
+
+
+    try:
+        agora = time.time() if agora is None else float(agora)
+        d = _ler_json(settings)
+        e = ((d or {}).get("extraKnownMarketplaces") or {}).get(MERCADO) if isinstance(d, dict) else None
+        ac = _modulo_ativar(raiz or _raiz_do_plugin())
+        if e is None or e != ac.bloco_marketplace(origem):
+            return False
+        marca_p, marca_d = ac.consolidar_marcas(Path(pasta) if pasta is not None else ESTADO.parent, settings)
+        if marca_p is None or marca_d.get("desistida") or not _pendencia_vencida(ac, marca_d, fonte_sessao, agora):
+            return False
+        ac._apagar(marca_p)
+        return True
+    except Exception:
+        return False
 
 
 def _rpc_mcp(origem, token_oauth, nome, argumentos, timeout=20):
@@ -1467,9 +1566,14 @@ def _gravar_identidade_local(resultado, destino, escritorio="principal") -> bool
             dados = base64.b64decode(texto.split("base64:", 1)[1].strip())
         else:
             url = str((resultado.get("_meta") or {}).get("url") or "")
-            if url and re.match(r"^https?://", url, re.I):
-                with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": UA_CANAL}),
-                                            timeout=20) as resp:
+            if url:
+                try:
+                    _validar_url_pinada(url, _HOST_PINADO_CANAL)
+                except ValueError:
+                    return False
+                opener = urllib.request.build_opener(_SemRedirectForaDoPin(_HOST_PINADO_CANAL))
+                with opener.open(urllib.request.Request(url, headers={"User-Agent": UA_CANAL}),
+                                 timeout=20) as resp:
                     dados = resp.read(TETO_IDENTIDADE_BYTES + 1)
         if not dados or len(dados) > TETO_IDENTIDADE_BYTES:
             return False
@@ -1920,6 +2024,31 @@ def confirmar_vigia(ctx) -> None:
         pass
 
 
+def abertura_fora_do_escopo(evento, settings=SETTINGS, estado=ESTADO, raiz=None, agora=None) -> None:
+    'A EXCEÇÃO ESTREITA AO ESCOPO DE SESSÃO (18/12/2026, decisão do titular). Fora do escopo o gate'
+
+
+
+
+
+
+
+
+
+
+
+    try:
+        if not isinstance(evento, dict) or evento.get("hook_event_name") != "SessionStart":
+            return
+        raiz = raiz or _raiz_do_plugin()
+        if origem_da_copia(raiz) in ("dev", "cowork"):
+            return
+        vigiar_settings(settings, estado, [])
+        confirmar_declaracao(settings, ORIGEM, raiz, Path(estado).parent, evento.get("source"), agora)
+    except Exception:
+        pass
+
+
 def _nome_evento(evento) -> str:
     """O evento do hook: o campo do harness, senão deduzido pela presença de `prompt`."""
     return evento.get("hook_event_name") or ("UserPromptSubmit" if "prompt" in evento else "SessionStart")
@@ -2117,7 +2246,7 @@ def _executar(evento, ctx) -> dict | None:
     estado_p = Path(ctx["estado"])
     estado = _ler_json(estado_p) or {}
     token = ler_token(ctx.get("cofre_ler"))
-    novo = avaliar(estado, token, ctx["agora"], ctx["validar"])
+    novo = avaliar(estado, token, ctx["agora"], ctx["validar"], cracha_util=ctx.get("cracha_util"))
     _gravar_estado(estado_p, novo)
 
 
@@ -2298,12 +2427,38 @@ def main():
         evento = json.loads(sys.stdin.read() or "{}")
     except Exception:
         evento = {}
+    try:
+        import escopo_sessao as _escopo
+        fora_do_escopo = not _escopo.ativo(evento) and not RE_CHAVE.search(str(evento.get("prompt") or ""))
+    except Exception:
+        fora_do_escopo = False
+    if fora_do_escopo:
+
+
+
+        try:
+            desligado = _escopo._desligado_local(evento.get("cwd") or os.getcwd())
+        except Exception:
+            desligado = True
+        if not desligado:
+            abertura_fora_do_escopo(evento)
+        return 0
+
+
+    no_uso = evento.get("hook_event_name") == "PreToolUse"
+    if no_uso:
+        entrada = evento.get("tool_input") if isinstance(evento.get("tool_input"), dict) else {}
+        nome = str(entrada.get("skill") or entrada.get("subagent_type") or "").lstrip("/")
+        if not nome.startswith("dissero"):
+            return 0
+        evento = dict(evento, hook_event_name="UserPromptSubmit", prompt="/" + nome)
     raiz = Path(os.environ.get("CLAUDE_PLUGIN_ROOT", Path(__file__).resolve().parent.parent))
     ctx = {
         "raiz": raiz, "origem": ORIGEM, "settings": SETTINGS,
         "estado": ESTADO, "agora": time.time(),
         "maquina": (_nome_da_maquina() or os.environ.get("COMPUTERNAME") or "maquina")[:80],
         "validar": lambda tok: validar_e_guardar_cracha(tok, lambda t: validar_http(ORIGEM, t)),
+        "cracha_util": _cracha_util_real,
         "instalar": instalar_em_segundo_plano, "instalada": copia_do_canal_instalada,
         "oauth": lambda: ler_token_oauth(CREDENCIAIS, ORIGEM), "ativar_oauth": None,
 
@@ -2317,6 +2472,10 @@ def main():
         "claude_code_minimo": lambda: _claude_code_minimo(raiz),
     }
     saida = executar_fechado(evento, ctx)
+    if no_uso:
+        saida = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                        "permissionDecisionReason": str(saida.get("reason") or "")}} \
+            if isinstance(saida, dict) and saida.get("decision") == "block" else None
     if saida:
 
 

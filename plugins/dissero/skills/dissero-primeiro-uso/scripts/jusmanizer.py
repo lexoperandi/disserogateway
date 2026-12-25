@@ -40,11 +40,12 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections import Counter
 
 
 
-VERSAO = "1.4.1"
+VERSAO = "1.7.0"
 
 
 
@@ -165,9 +166,9 @@ PADROES = {
     "J03": {"nome": "não X, mas Y", "grupo": "A", "severidade": "erro",
             "remedio": "afirmar Y sem a negação; o contraste só fica quando X é alegação da "
                        "parte contrária ou da decisão recorrida"},
-    "J04": {"nome": "âncora repetida", "grupo": "A", "severidade": "aviso",
-            "remedio": "depois da primeira menção o nome basta ('a notificação'); o dado volta "
-                       "só onde o leitor precisa dele para conferir"},
+    "J04": {"nome": "âncora repetida ou fecho de uma linha", "grupo": "A", "severidade": "aviso",
+            "remedio": "depois da primeira menção o nome basta ('a notificação'); corte o arremate "
+                       "que só repete o parágrafo anterior ou comenta o exemplo"},
     "J05": {"nome": "frase de efeito", "grupo": "A", "severidade": "erro",
             "remedio": "dizer o ponto concreto, com fato e dispositivo, sem a fórmula"},
     "J06": {"nome": "preâmbulo encenado", "grupo": "A", "severidade": "aviso",
@@ -220,6 +221,9 @@ PADROES = {
     "P02": {"nome": "crase indevida", "grupo": "língua", "severidade": "aviso",
             "remedio": "sem crase antes de verbo, de pronome pessoal ou demonstrativo, de "
                        "'partir' e de pronome de tratamento (a Vossa Excelência)"},
+
+    "V01": {"nome": "marca proibida pela voz do advogado", "grupo": "voz", "severidade": "aviso",
+            "remedio": "troque a expressão ou confirme com o advogado que, neste trecho, ela fica"},
 }
 
 _I = re.I | re.U
@@ -277,7 +281,10 @@ _RX = {
         r"uniforme|tranquila)|entendimento\s+(?:é\s+)?(?:pacífico|consolidado|assente)|"
         r"(?:matéria|tese|questão)\s+(?:já\s+)?(?:se\s+encontra\s+)?pacificada|"
         r"não\s+há\s+divergência|orientação\s+(?:jurisprudencial\s+)?uniforme|"
-        r"todos\s+os\s+tribunais)", _I),
+        r"todos\s+os\s+tribunais|"
+
+        r"(?:renomad|festejad|abalizad|consagrad)[oa]s?\s+(?:doutrinador|jurista|autor|doutrina)|"
+        r"brilhantes?\s+(?:decisão|decisões|acórdãos?|votos?|julgados?|lição|lições))", _I),
     "J17": re.compile(
         r"\b(?:serve\s+como|atua\s+como|(?:se\s+)?apresenta(?:-se)?\s+como|configura-se\s+como|"
         r"consubstancia(?:-se)?|funciona\s+como|(?:se\s+)?revela(?:-se)?\s+como|"
@@ -293,7 +300,7 @@ _RX = {
     "J22": re.compile(r"[←-⇿☀-➿\U0001F300-\U0001FAFF]"),
     "J23": re.compile(
         r"\b(?:espero\s+ter\s+ajudado|segue(?:m)?\s+abaixo|ótima\s+pergunta|você\s+está\s+"
-        r"absolutamente\s+certo|me\s+avise\s+se|gostaria\s+que\s+eu|posso\s+ajudar\s+em)\b|"
+        r"absolutamente\s+certo|me\s+avise\s+se\s+(?:precisar\s+de\s+mais|quiser\s+que\s+eu)|gostaria\s+que\s+eu|posso\s+ajudar\s+em)\b|"
         r"\b(?:claro|com\s+certeza)!|"
 
         r"\b(?:placeholders?|(?-i:TODO|FIXME|TBD)|lorem\s+ipsum|nesta\s+sessão|conforme\s+solicitado)\b|"
@@ -374,6 +381,12 @@ def ancoras_repetidas(paragrafos, limite=LIMITE_ANCORA, ignorar=()):
 
 LIMITE_PERIODO = 60
 _RX_PERIODO = re.compile(r"(?<=[.!?;])\s+")
+
+
+
+_RX_ESCADA = re.compile(
+    r"^(?:primeiramente|inicialmente|em\s+(?:primeiro|segundo|terceiro|quarto|quinto|"
+    r"último)\s+lugar|por\s+(?:fim|último)|finalmente)\b", _I)
 _RX_ITEM_LISTA = re.compile(r"^\s*(?:[a-zA-Z]\)|\(?[a-zA-Z0-9]{1,3}\)|\d+[.)]|[-*•])\s")
 
 
@@ -505,6 +518,15 @@ def _padroes_regex(paras, titulos, excluir):
                 k += 3
             else:
                 k += 1
+        k = 0
+        while k + 2 < len(paras):
+            if all(j not in titulos and not _RX_ITEM_LISTA.match(paras[j])
+                   and _RX_ESCADA.match(paras[j]) for j in range(k, k + 3)):
+                m = _RX_ESCADA.match(paras[k])
+                ocs.append(_ocorrencia("J09", k, paras[k], 0, m.end()))
+                k += 3
+            else:
+                k += 1
 
     if sum(1 for o in ocs if o["padrao"] == "J06") >= 3:
         for o in ocs:
@@ -513,8 +535,96 @@ def _padroes_regex(paras, titulos, excluir):
     return ocs
 
 
-def analisar(paragrafos, *, titulos=frozenset(), excluir=frozenset(), ignorar_ancoras=()):
+def _sem_acento(texto):
+    """Remove acentos e normaliza para casefold, mantendo o comprimento por caractere ASCII/BMP."""
+    out = []
+    for ch in texto:
+        base = "".join(c for c in unicodedata.normalize("NFKD", ch) if not unicodedata.combining(c))
+        out.append(base.lower() if len(base) == 1 else ch.lower())
+    return "".join(out)
+
+
+
+
+
+_RX_EM_SINTESE = re.compile(r"^\s*em\s+síntese\s*,", _I)
+_RX_FECHO_FORMULA = re.compile(
+    r"^\s*(?:"
+    r"nada\s+mais\s+(?:é\s+preciso|há\s+a)\s+dizer|"
+    r"essa\s+distinção\s+é\s+decisiva|"
+    r"é\s+o\s+que\s+basta|"
+    r"é\s+suficiente\s+dizer|"
+    r"o\s+recado\s+é\s+claro|"
+    r"como\s+se\s+vê,|"
+    r"isso\s+(?:demonstra|evidencia|comprova|reforça|revela)\b"
+    r")", _I)
+LIMITE_FECHO_PALAVRAS = 15
+
+
+_RX_REF_CURTA = re.compile(r"^\s*(?:art(?:igo)?\.?|autos|processo|fls?\.?|doc\.?|id|tema|súmula|sumula)\b", _I)
+
+
+def fechos_repetidos(paragrafos, titulos=frozenset(), continua=frozenset()):
+    '[(indice, ini, fim, motivo)] de fechos de uma linha / arremates J04 (sempre aviso).'
+
+
+
+
+    titulos = set(titulos)
+    continua = set(continua)
+    vistos = {}
+    saida = []
+    for i, txt in enumerate(paragrafos):
+        s = txt.strip()
+        if not s or i in titulos or _RX_ITEM_LISTA.match(s) or RX_REGUA.match(s):
+            continue
+        if _RX_EM_SINTESE.match(s):
+            continue
+
+        if i in continua or (i + 1) in continua:
+            continue
+        n_pal = len(_RX_PALAVRA.findall(s))
+        if n_pal > LIMITE_FECHO_PALAVRAS:
+            continue
+        if _RX_FECHO_FORMULA.match(s):
+            saida.append((i, 0, len(txt), "arremate"))
+            continue
+
+        if n_pal >= 3 and s.endswith((".", "!")) and not _RX_REF_CURTA.match(s):
+            chave = re.sub(r"\s+", " ", s).rstrip(".!").lower()
+            if len(chave) >= 12:
+                if chave in vistos:
+                    saida.append((i, 0, len(txt), "repeticao"))
+                else:
+                    vistos[chave] = i
+    return saida
+
+
+def marcas_proibidas(paragrafos, vetos):
+    """[(indice, ini, fim, termo)] dos termos em `vetos` encontrados como palavra inteira."""
+    termos = [str(t).strip() for t in (vetos or ()) if str(t).strip()]
+    if not termos:
+        return []
+    padroes = []
+    for t in termos:
+        norm = _sem_acento(t)
+        rx = re.compile(r"(?<!\w)" + r"\s+".join(re.escape(p) for p in norm.split()) + r"(?!\w)")
+        padroes.append((t, rx))
+    saida = []
+    for i, txt in enumerate(paragrafos):
+        base = _sem_acento(txt)
+        for termo, rx in padroes:
+            for m in rx.finditer(base):
+                saida.append((i, m.start(), m.end(), termo))
+    return saida
+
+
+def analisar(paragrafos, *, titulos=frozenset(), excluir=frozenset(), ignorar_ancoras=(),
+             continua=frozenset(), vetos=()):
     'Analisa uma lista de parágrafos de PROSA AUTORAL (o chamador já tirou a transcrição).'
+
+
+
 
 
 
@@ -537,11 +647,17 @@ def analisar(paragrafos, *, titulos=frozenset(), excluir=frozenset(), ignorar_an
             for d in dois_pontos_de_emenda(txt):
                 ocs.append(_ocorrencia("J02", i, txt, d["inicio"], d["fim"], d["severidade"]))
     ocs.extend(_padroes_regex(paras, titulos, excluir))
-    if "J04" not in excluir:
+    if "J04" not in excluir and "J04_ANCORA" not in excluir:
         for a in ancoras_repetidas(paras, ignorar=ignorar_ancoras):
-            o = _ocorrencia("J04", a["indice"], paras[a["indice"]], *a["pos"])
+            o = _ocorrencia("J04", a["indice"], paras[a["indice"]], *a["pos"], severidade="aviso")
             o["contexto"] = f"{a['ocorrencias']}× {a['valor']} ({a['classe']})"
             ocs.append(o)
+    if "J04" not in excluir and "J04_FECHO" not in excluir:
+        for idx, ini, fim, _motivo in fechos_repetidos(paras, titulos=titulos, continua=continua):
+            ocs.append(_ocorrencia("J04", idx, paras[idx], ini, fim, severidade="aviso"))
+    if "V01" not in excluir and vetos:
+        for idx, ini, fim, _termo in marcas_proibidas(paras, vetos):
+            ocs.append(_ocorrencia("V01", idx, paras[idx], ini, fim, severidade="aviso"))
     ocs.sort(key=lambda o: (o["indice"], 0 if o["severidade"] == "erro" else 1, o["padrao"]))
     por_padrao = Counter(o["padrao"] for o in ocs)
     if any(o["severidade"] == "erro" for o in ocs):
@@ -590,10 +706,15 @@ _BLOCOS_EXCLUIDOS = ("capa", "cita", "juris", "fecho", "tabela", "timeline")
 _RX_ITALICO_INTEGRAL = re.compile(r"^\*(?!\*)[^*].*[^*]\*$")
 
 
-def paragrafos_prosa_markdown(src):
-    """(paragrafos, indices_de_titulo) da prosa autoral de um markdown."""
+def paragrafos_prosa_markdown(src, continuacoes=None):
+    '(paragrafos, indices_de_titulo) da prosa autoral de um markdown.'
+
+
+
+
     paras, titulos = [], set()
     bloco = None
+    em_paragrafo = False
     for bruto in (src or "").splitlines():
         s = bruto.strip()
         if s.startswith(":::"):
@@ -602,20 +723,33 @@ def paragrafos_prosa_markdown(src):
                 bloco = tipo
             elif tipo == "":
                 bloco = None
+            em_paragrafo = False
             continue
         if not s:
+            em_paragrafo = False
             continue
         if bloco and any(bloco.startswith(t) for t in _BLOCOS_EXCLUIDOS):
+            em_paragrafo = False
             continue
         if s.startswith(("~", "&", ">>", "achado:", "```", "|")):
+            em_paragrafo = False
             continue
         if _RX_ITALICO_INTEGRAL.match(s):
+            em_paragrafo = False
             continue
         if s.startswith("#"):
             titulos.add(len(paras))
             paras.append(s.lstrip("#").strip())
+            em_paragrafo = False
             continue
+        if _RX_ITEM_LISTA.match(s):
+            paras.append(s)
+            em_paragrafo = False
+            continue
+        if em_paragrafo and continuacoes is not None:
+            continuacoes.add(len(paras))
         paras.append(s)
+        em_paragrafo = True
     return paras, titulos
 
 
