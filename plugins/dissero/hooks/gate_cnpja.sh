@@ -7,6 +7,8 @@
 # A decisão vai no JSON (permissionDecision:"deny"). Fail-safe: exit 0 sempre. STDIN (evento)
 # é herdado pelo python; STDOUT (decisão) preservado.
 export PYTHONUTF8=1
+# Ambiente herdado (Aikido 69680016): variáveis que mudam o que o Python carrega não chegam ao gate.
+unset PYTHONPATH PYTHONHOME PYTHONSTARTUP PYTHONINSPECT PYTHONUSERBASE LD_PRELOAD LD_AUDIT DYLD_INSERT_LIBRARIES
 # Probe de execução real, e não `command -v`: o atalho python3 da Microsoft Store existe no
 # PATH e sai sem rodar. Stdin isolado para o probe não consumir o evento.
 # Python 3.9 ou superior (o /usr/bin/python3 do macOS é o 3.9); aberto pelo macOS sem o PATH do

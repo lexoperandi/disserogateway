@@ -418,8 +418,9 @@ def squad_da_area(area, catalogo=None):
     return None, (
         "a area '%s' nao tem equipe no catalogo de squads, e o squad e obrigatorio na peca. Como "
         "seguir: (1) abra o squad da area mais proxima com --squad <id> (o civel, %s, e o "
-        "residual); ou (2) se esta peca nao deve passar pela turma, declare a dispensa no "
-        "nascimento dela: estado_peca.py init ... --sem-squad <motivo>. Squads disponiveis: %s. %s"
+        "residual); ou (2) se o advogado dispensar a turma nesta peca (palavra dele; autos lidos, "
+        "peca unica ou urgencia nao dispensam), grave a dispensa: estado_peca.py init ... "
+        "--sem-squad <motivo> --palavras-squad <o que ele escreveu>. Squads disponiveis: %s. %s"
         % (area, SQUAD_RESIDUAL, validos, FRASE_MARCADOR))
 
 

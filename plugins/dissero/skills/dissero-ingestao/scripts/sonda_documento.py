@@ -28,6 +28,8 @@
 
 
 
+
+
 import sys, os, re, json, shutil, argparse, tempfile
 
 
@@ -70,6 +72,10 @@ OFFICE = {".docx", ".doc", ".docm", ".odt", ".rtf", ".pptx", ".ppt", ".pptm", ".
           ".xlsx", ".xls", ".xlsm", ".ods"}
 
 OOXML_WORD = {".docx", ".docm"}
+EXT_PJC = ".pjc"
+MOTIVO_PJC = ("calculo exportado do PJe-Calc (.PJC): nao se abre, nao se descompacta e nao se extrai "
+              "aqui; quem o le e o auditor de calculo da dissero-orquestrador, no computador do "
+              "advogado (comando_sugerido)")
 IMAGENS = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tiff", ".tif", ".webp"}
 
 
@@ -99,9 +105,9 @@ def _emitir_trace(fase, evento, dados):
         return
 
 
-def _decodificar_stream(bruto):
-    """A decodificacao da varredura estrutural (ASCII85 e Flate), a mesma nos dois lugares."""
-    return _vd_stream.decodificar_stream(bruto)
+def _decodificar_stream(bruto, limite=8_000_000):
+    """A decodificacao da varredura estrutural (ASCII85 e Flate), com teto, a mesma nos dois lugares."""
+    return _vd_stream.decodificar_stream(bruto, limite=limite)
 
 
 def analisar_pdf(dados):
@@ -123,10 +129,15 @@ def analisar_pdf(dados):
     cid_junk_count = 0
 
 
-    for m in _vd_stream.RE_STREAM.finditer(dados):
-        if total > 8_000_000:
+    restante = 8_000_000
+    for _pos, bruto in _vd_stream.iterar_streams(dados):
+        if restante <= 0:
             break
-        dec = _decodificar_stream(m.group(1))
+        try:
+            dec = _decodificar_stream(bruto, limite=restante)
+        except Exception:
+            break
+        restante -= len(dec)
         total += len(dec)
         score += dec.count(b"Tj") + dec.count(b"TJ")
         cid_junk_count += dec.count(b"(cid:")
@@ -203,8 +214,15 @@ def _mapa_tounicode(dados):
     '{código em bytes: texto} de todos os mapas ToUnicode do PDF, juntos (aproximação: fontes'
 
     mapa = {}
-    for m in _vd_stream.RE_STREAM.finditer(dados):
-        dec = _decodificar_stream(m.group(1))
+    restante = 8_000_000
+    for _pos, bruto in _vd_stream.iterar_streams(dados):
+        if restante <= 0:
+            break
+        try:
+            dec = _decodificar_stream(bruto, limite=restante)
+        except Exception:
+            break
+        restante -= len(dec)
         if b"begincmap" not in dec:
             continue
         try:
@@ -261,16 +279,23 @@ def _texto_aproximado(dados, mapa=None):
 
 
     partes, total = [], 0
-    for m in _vd_stream.RE_STREAM.finditer(dados):
-        dec = _decodificar_stream(m.group(1))
+    restante = 8_000_000
+    for pos, bruto in _vd_stream.iterar_streams(dados):
+        if restante <= 0:
+            break
+        try:
+            dec = _decodificar_stream(bruto, limite=restante)
+        except Exception:
+            break
+        restante -= len(dec)
         if b"Tj" not in dec and b"TJ" not in dec and b"'" not in dec:
             continue
 
 
 
 
-        ini = dados.rfind(b"obj", max(0, m.start() - 4096), m.start())
-        if _RE_DICT_BINARIO.search(dados[ini if ini >= 0 else max(0, m.start() - 4096):m.start()]):
+        ini = dados.rfind(b"obj", max(0, pos - 4096), pos)
+        if _RE_DICT_BINARIO.search(dados[ini if ini >= 0 else max(0, pos - 4096):pos]):
             continue
         linha = []
         for t in _TOK_PDF.findall(b"\nET\n".join(_vd_stream._RE_BT_ET.findall(dec))):
@@ -443,6 +468,12 @@ def _decidir(args):
                    motivo=("sigiloso_em_nuvem: documento SIGILOSO numa sessao remota (a VM roda "
                            "na nuvem, nao na maquina do advogado); nao processar aqui — indicar "
                            "o Cowork no Desktop ou o Claude Code no computador, nunca trocar a rota"))
+        return out
+
+    if ext == EXT_PJC:
+
+        out.update(recomendacao="auditor_pjc", motor="auditar_calculo_alheio", precisa_ocr=False,
+                   confianca="alta", motivo=MOTIVO_PJC)
         return out
 
     if getattr(args, "anexado_no_chat", False):
@@ -641,6 +672,14 @@ def _comando_pdftoppm(arq, paginas):
     return _CHAMADA + "%s -png -r 150 -f 1 -l %d %s %s" % (_citar(binario), fim, _citar(arq), _citar(prefixo))
 
 
+def comando_auditor_pjc(arq):
+    """O comando do auditor para o .PJC, com a chave de uso na forma do shell da maquina."""
+    auditor = os.path.join(os.path.dirname(os.path.dirname(_PASTA)), "dissero-orquestrador", "scripts",
+                           "auditar_calculo_alheio.py")
+    chave = "$env:DSR_AUDITAR_CALCULO='1'; " if os.name == "nt" else "DSR_AUDITAR_CALCULO=1 "
+    return chave + _CHAMADA + "%s %s --pjc %s" % tuple(_citar(x) for x in (sys.executable or "python3", auditor, arq))
+
+
 def main():
     ap = argparse.ArgumentParser(description="Sonda de ingestao de documentos Dissero")
     ap.add_argument("arquivo")
@@ -668,6 +707,7 @@ def main():
         "read_nativo": "leitura nativa do Claude (ferramenta Read) — sem script nem chave",
         "local": _CHAMADA + " ".join(_citar(x) for x in (_py, os.path.join(_dir, "parse_local.py"), arq)),
         "nuvem": ROTA_ELUXI,
+        "auditor_pjc": comando_auditor_pjc(arq),
         "escalar": "escalar ao advogado (governanca) — nunca improvisar teor",
     }
     cmds["visual"] = (_comando_pdftoppm(arq, res.get("paginas"))

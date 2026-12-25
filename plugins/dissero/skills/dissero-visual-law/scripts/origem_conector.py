@@ -75,6 +75,7 @@ _LISTA = (
     ("jurisconsulto", "Jurisconsulto", ()),
     ("wikijuridica", "Wikijurídica", ()),
     ("mcp_ai", "MCP.ai", ("MCP.ai Jurisprudência", "MCP ai")),
+    ("advocacia_aberta", "Advocacia Aberta", ()),
     ("jurisprudenciaia", "JurisprudênciaIA", ("Jurisprudência IA",)),
     ("jusbrasil", "Jusbrasil", ()),
     ("advogado", "Trazido pelo advogado", ("advogado", "banco da banca", "banco_da_banca")),
@@ -252,6 +253,27 @@ def normalizar(valor):
         novo = validar(PREFIXO_OUTRO + nome) if _nome_outro_ok(nome) else PREFIXO_OUTRO + "desconhecido"
     return novo, (f"origem gravada como «{bruto}», fora da lista fechada: lida como «{novo}»; "
                   f"grave o id da lista na próxima atualização do registro")
+
+
+
+
+
+
+
+
+_OUTROS_DE_PESQUISA = frozenset(chave_conector(v) for v in _LEGADO.values())
+
+
+def origem_de_pesquisa(valor):
+    'A origem gravada em `discovery.provider` é de pesquisa (lista fechada, pelo id ou pelo nome com que'
+
+    if not isinstance(valor, str) or not valor.strip():
+        return False
+    try:
+        n = normalizar(valor)[0]
+    except Exception:
+        return False
+    return n in ROTULOS or chave_conector(n) in _OUTROS_DE_PESQUISA
 
 
 def da_descoberta(discovery):

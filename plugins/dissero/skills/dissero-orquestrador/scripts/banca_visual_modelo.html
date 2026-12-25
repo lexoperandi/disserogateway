@@ -973,6 +973,7 @@
         .cartao p { font-size: .97rem; }
         .registro { max-height: 300px; }
       }
+      @media (min-width: 1024px) and (max-width: 1279px) { .planta { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
       @media (min-width: 1600px) {
         .topo-inner, .controles, .progresso { max-width: 1640px; }
         .palco { width: min(1640px, 100%); }
@@ -1474,7 +1475,7 @@
           texto: (rapida
             ? "Antes da leitura — também na minuta rápida — vale a regra da superfície. "
             : "Antes de qualquer leitura dos autos, vale a regra da superfície. ") +
-            "Na sessão local, com a pasta do caso conectada, cabe a pseudonimização dos identificadores, executada na sua máquina: os dados pessoais são trocados por marcadores, a leitura e a minuta correm sobre os marcadores, os nomes reais voltam só no fim, com a sua autorização, e o mapa de correspondência fica sob o seu controle exclusivo — é a medida que atende aos princípios da necessidade e da segurança da Lei 13.709/2018 e à cautela com dado identificável da Recomendação 001/2024 do Conselho Federal da OAB; a escolha vale apenas para este caso. Na sessão em nuvem, o alerta vem antes da juntada e só alerta, sem bloquear: documento juntado é transmitido e processado fora da sua máquina, com os identificadores que contiver, e nenhuma pseudonimização posterior desfaz essa transmissão — a preferência por caso vale só nesta sessão, sem guardar a escolha no servidor, e a decisão é sua, como controlador dos dados do seu cliente. Pseudonimização não é anonimização: com o mapa guardado, o dado continua pessoal (LGPD, art. 13, § 4º) — é justamente o que permite a minuta voltar com os nomes reais.",
+            "Na sessão local, com a pasta do caso conectada, cabe a pseudonimização dos identificadores, executada na sua máquina: os dados pessoais são trocados por marcadores, a leitura e a minuta correm sobre os marcadores, os nomes reais voltam só no fim, com a sua autorização, e o mapa de correspondência fica sob o seu controle exclusivo — é uma medida que ajuda a observar os princípios da necessidade e da segurança da Lei 13.709/2018 e a cautela com dado identificável da Recomendação 001/2024 do Conselho Federal da OAB; a escolha vale apenas para este caso. Na sessão em nuvem, o alerta vem antes da juntada e só alerta, sem bloquear: documento juntado é transmitido e processado fora da sua máquina, com os identificadores que contiver, e nenhuma pseudonimização posterior desfaz essa transmissão — a preferência por caso vale só nesta sessão, sem guardar a escolha no servidor, e a decisão é sua, como controlador dos dados do seu cliente. Pseudonimização não é anonimização: com o mapa guardado, o dado continua pessoal (LGPD, art. 13, § 4º) — é justamente o que permite a minuta voltar com os nomes reais.",
           estados: { prazo: "concluida", pseudonimizacao: "aguardando" },
           detalhes: { prazo: "Marco confirmado · alvo D-2", pseudonimizacao: "Aguardando a sua escolha" },
           eventos: ["pseudonimizacao_aguardando_escolha"],
@@ -3239,7 +3240,7 @@
       });
 
       /* ---------- personagens e objetos das cenas ----------
-         Proporcao de antes, a que o Bruno aprovou: cabeca grande
+         Proporcao aprovada no prototipo: cabeca grande
          e redonda assentada nos ombros, gola logo abaixo do
          queixo, sem coluna de pescoco. A biblioteca nao se
          resolve mexendo no personagem, e sim na cena: la ele fica
@@ -3280,8 +3281,7 @@
          pedido no intake a assinatura na entrega — O ADVOGADO ou
          A ADVOGADA, conforme o genero sorteado da sessao */
       function rotuloAdvogado(x, y) {
-        var rotulo = elencoSessao.advogado.genero === "feminino"
-          ? "A ADVOGADA" : "O ADVOGADO";
+        var rotulo = { feminino: "A ADVOGADA", neutro: "ADVOGADO(A)" }[elencoSessao.advogado.genero] || "O ADVOGADO";
         return '<g transform="translate(' + x + " " + y + ')">' +
           '<rect x="-54" y="-13" width="108" height="26" rx="13" fill="rgba(10,28,21,.88)" stroke="rgba(217,188,122,.85)" stroke-width="1.6"/>' +
           '<text y="4.5" text-anchor="middle" font-family="Manrope,sans-serif" font-size="11" font-weight="800" letter-spacing="1.6" fill="#d9bc7a">' + rotulo + "</text></g>";
@@ -3352,6 +3352,7 @@
          mesma folha creme da redacao/conferencia, com a linha atual
          acesa, a pendencia em laranja, lupa opcional varrendo a
          linha da vez, carimbo opcional e pilula de contagem embaixo */
+      function daDemo(demo, real) { return document.documentElement.dataset.caso === "real" ? real : demo; }
       function quadroFase(titulo, linhas, cv) {
         cv = cv || {};
         var feitos = cv.feitos != null ? cv.feitos : linhas.length;
@@ -3413,7 +3414,7 @@
           if (etapaA === "codigo") {
             esquerdaA = '<g transform="translate(218 92)"><rect x="-156" y="-38" width="312" height="76" rx="12" fill="rgba(10,28,21,.88)" stroke="rgba(217,188,122,.8)" stroke-width="2"/>' +
               '<text y="-12" text-anchor="middle" font-family="Manrope,sans-serif" font-size="12" font-weight="800" letter-spacing="3" fill="rgba(217,188,122,.85)">CÓDIGO DO CASO</text>' +
-              '<text y="22" text-anchor="middle" font-family="IBM Plex Mono,monospace" font-size="27" fill="#d9bc7a">caso-7f3a9c21</text></g>' +
+              '<text y="22" text-anchor="middle" font-family="IBM Plex Mono,monospace" font-size="27" fill="#d9bc7a">' + daDemo("caso-7f3a9c21", "caso em andamento") + '</text></g>' +
               '<circle class="anim-ponto" cx="198" cy="150" r="5.5" fill="#d9bc7a"/>' +
               '<circle class="anim-ponto p2" cx="218" cy="150" r="5.5" fill="#d9bc7a"/>' +
               '<circle class="anim-ponto p3" cx="238" cy="150" r="5.5" fill="#d9bc7a"/>' +
@@ -3600,7 +3601,7 @@
             '<g><rect x="222" y="56" width="188" height="276" rx="8" fill="#fbf7ec" stroke="#d9c9a3" stroke-width="2"/>' +
             '<text x="316" y="92" text-anchor="middle" font-family="Marcellus,serif" font-size="20" letter-spacing="2" fill="#173d2c">' + (reid ? "MINUTA" : "AUTOS") + "</text>" +
             '<path d="M240 104 h152" stroke="#b08a3e" stroke-width="2.5"/>' + linhasAn +
-            '<text x="316" y="322" text-anchor="middle" font-family="IBM Plex Mono,monospace" font-size="13" fill="#55645a">caso-7f3a9c21</text></g>' +
+            '<text x="316" y="322" text-anchor="middle" font-family="IBM Plex Mono,monospace" font-size="13" fill="#55645a">' + daDemo("caso-7f3a9c21", "caso em andamento") + '</text></g>' +
             lupaSVG(392, lupaYAn, 30, true) +
             (feitosAn >= 4
               ? (manterAn
@@ -3629,7 +3630,7 @@
               : "") +
             '<g transform="translate(96 216)"><rect x="-58" y="18" width="116" height="19" rx="3" fill="#33566b"/>' +
             '<rect x="-52" y="-1" width="104" height="19" rx="3" fill="#6b4a2f"/><rect x="-58" y="-20" width="116" height="19" rx="3" fill="#2f7350"/>' +
-            '<text y="56" text-anchor="middle" font-family="Manrope,sans-serif" font-size="12" font-weight="800" letter-spacing="2" fill="#d9bc7a">184 PÁGINAS</text></g>' +
+            '<text y="56" text-anchor="middle" font-family="Manrope,sans-serif" font-size="12" font-weight="800" letter-spacing="2" fill="#d9bc7a">' + daDemo("184 PÁGINAS", "AUTOS") + '</text></g>' +
             pessoaSVG(272, 196, 1.18, p, "segura") +
             '<g transform="translate(272 290)"><path d="M0 0 Q-54 -20 -104 -6 V38 Q-54 24 0 42 Q54 24 104 38 V-6 Q54 -20 0 0 Z" fill="#fbf7ec" stroke="#d9c9a3" stroke-width="2"/>' +
             '<path d="M0 0 V42" stroke="#d9c9a3" stroke-width="3"/>' +
@@ -3677,8 +3678,10 @@
           var cvB = variante || {};
           if (estado === "na") cvB = { feitos: 0, atual: 0 }; /* minuta rapida: quadro apagado, sem encenar conferencia */
           if (estado === "ajuste" && !cvB.carimbo) {
-            cvB = { feitos: 3, atual: 3, alerta: 3, lupa: true, carimbo: "BARRADA",
-                    nota: "1 barrada — separada para revisão", notaTipo: "alerta" };
+            /* no caso real, a cena nao afirma quantas citacoes se sustentam nem que ha barrada: isso e o texto do estado que diz */
+            cvB = daDemo({ feitos: 3, atual: 3, alerta: 3, lupa: true, carimbo: "BARRADA",
+                    nota: "1 barrada — separada para revisão", notaTipo: "alerta" },
+                    { feitos: 0, atual: 0, nota: "há ponto a conferir", notaTipo: "alerta" });
           }
           var livros = "", cores = ["#2f7350", "#33566b", "#6b4a2f", "#4a3b63", "#a83226", "#b08a3e"];
           for (var pr = 0; pr < 3; pr++) {
@@ -3693,7 +3696,7 @@
           corpo = '<rect x="36" y="72" width="228" height="252" rx="8" fill="#3d2c17"/>' + livros +
             pessoaSVG(348, 206, 1.1, p, "aponta") + mesaSVG(296, 248, 322) +
             papelSVG(262, 300, 104, 58, 4, -2) +
-            quadroFase("BIBLIOTECA", ["Fontes localizadas", "Citação a citação", "12 que se sustentam", "1 barrada separada"], cvB);
+            quadroFase("BIBLIOTECA", cvB.linhas || daDemo(["Fontes localizadas", "Citação a citação", "12 que se sustentam", "1 barrada separada"], ["Fontes oficiais", "Citação a citação", "O que se sustenta", "O que fica de fora"]), cvB);
         } else if (id === "estrategia") {
           /* mapa das rotas a esquerda, quadro da estrategia a direita
              acendendo linha a linha: A desenhada, B desenhada, riscos
@@ -3704,7 +3707,7 @@
           var opA = atualS >= 0 && estado !== "na" ? 1 : .35;
           var opB = atualS >= 1 ? 1 : .3;
           corpo = '<g><rect x="44" y="48" width="348" height="210" rx="10" fill="#fbf7ec" stroke="#d9c9a3" stroke-width="2"/>' +
-            '<text x="218" y="80" text-anchor="middle" font-family="Marcellus,serif" font-size="19" letter-spacing="2" fill="#173d2c">MAPA DA DEFESA</text>' +
+            '<text x="218" y="80" text-anchor="middle" font-family="Marcellus,serif" font-size="19" letter-spacing="2" fill="#173d2c">' + daDemo("MAPA DA DEFESA", "MAPA DA ESTRATÉGIA") + "</text>" +
             '<path d="M76 94 h284" stroke="#b08a3e" stroke-width="2.5"/>' +
             '<g opacity="' + opA + '"><path class="anim-seta" d="M104 228 Q190 184 282 128" fill="none" stroke="#2e7d4f" stroke-width="6" stroke-linecap="round"/>' +
             '<circle cx="302" cy="116" r="25" fill="#2e7d4f"/><text x="302" y="127" text-anchor="middle" font-family="Marcellus,serif" font-size="30" fill="#fff">A</text></g>' +
@@ -3761,21 +3764,21 @@
             '<path class="anim-seta" d="M202 94 Q320 120 438 150" fill="none" stroke="rgba(217,188,122,.8)" stroke-width="4" stroke-linecap="round"/>';
           if (atualR >= 2 || feitosR >= 3) {
             fontes += '<g class="anim-entra" data-chave="fonte-biblioteca" style="animation-delay:.45s"><g transform="translate(128 132)"><rect x="-98" y="-17" width="196" height="34" rx="17" fill="rgba(10,28,21,.88)" stroke="rgba(127,214,168,.8)" stroke-width="2"/>' +
-              '<text y="6" text-anchor="middle" font-family="Manrope,sans-serif" font-size="14" font-weight="800" fill="#7fd6a8">BIBLIOTECA · citações ✓</text></g></g>' +
+              '<text y="6" text-anchor="middle" font-family="Manrope,sans-serif" font-size="14" font-weight="800" fill="#7fd6a8">' + daDemo("BIBLIOTECA · citações ✓", "BIBLIOTECA · citações") + "</text></g></g>" +
               '<path class="anim-seta" d="M226 146 Q330 186 438 218" fill="none" stroke="rgba(127,214,168,.75)" stroke-width="4" stroke-linecap="round"/>' +
               '<g class="anim-entra" data-chave="citacao-conferida" style="animation-delay:.95s"><g transform="translate(348 232) rotate(-4)"><rect x="-88" y="-15" width="176" height="30" rx="7" fill="#e4efe0" stroke="#2e7d4f" stroke-width="2"/>' +
-              '<text y="5" text-anchor="middle" font-family="Manrope,sans-serif" font-size="13.5" font-weight="800" fill="#1f5139">citação conferida ✓</text></g></g>';
+              '<text y="5" text-anchor="middle" font-family="Manrope,sans-serif" font-size="13.5" font-weight="800" fill="#1f5139">' + daDemo("citação conferida ✓", "citação") + "</text></g></g>";
           }
           corpo = fontes +
             '<rect x="442" y="62" width="316" height="292" rx="8" fill="#e9dfc6" transform="rotate(1.6 600 208)"/>' +
             '<rect x="436" y="58" width="316" height="292" rx="8" fill="#f3ecdc" transform="rotate(-1.1 594 204)"/>' +
             '<g><rect x="430" y="52" width="316" height="300" rx="8" fill="#fbf7ec" stroke="#d9c9a3" stroke-width="2"/>' +
-            '<text x="588" y="90" text-anchor="middle" font-family="Marcellus,serif" font-size="22" letter-spacing="3" fill="#173d2c">' + (cvR.tituloFolha || "CONTESTAÇÃO") + "</text>" +
+            '<text x="588" y="90" text-anchor="middle" font-family="Marcellus,serif" font-size="22" letter-spacing="3" fill="#173d2c">' + (cvR.tituloFolha || daDemo("CONTESTAÇÃO", "MINUTA")) + "</text>" +
             '<path d="M452 100 h272" stroke="#b08a3e" stroke-width="2.5"/>' + caps + "</g>" +
             pessoaSVG(228, 202, 1.18, p, feitosR >= linhasR.length ? "segura" : "escreve") + mesaSVG(238, 340) +
             pastaSVG(150, 272, "CASO") + papelSVG(318, 282, 96, 66, 3, 6) +
             '<g transform="translate(588 378)"><rect x="-86" y="-16" width="172" height="32" rx="16" fill="#173d2c" stroke="#d9bc7a" stroke-width="2"/>' +
-            '<text y="6" text-anchor="middle" font-family="Manrope,sans-serif" font-size="15" font-weight="800" fill="#f3ecdc">página ' + pagR + " de " + totPagR + "</text></g>" +
+            '<text y="6" text-anchor="middle" font-family="Manrope,sans-serif" font-size="15" font-weight="800" fill="#f3ecdc">' + daDemo("página " + pagR + " de " + totPagR, "minuta em redação") + "</text></g>" +
             (cvR.pendencias ? '<g transform="translate(196 378)"><rect x="-104" y="-16" width="208" height="32" rx="16" fill="#b3541e"/>' +
               '<text y="6" text-anchor="middle" font-family="Manrope,sans-serif" font-size="14.5" font-weight="800" fill="#fff">' + cvR.pendencias + " pendências marcadas</text></g>" : "");
         } else if (id === "conselho") {
@@ -3877,7 +3880,7 @@
             : "";
           var arqsE = "";
           if (modoE === "arquivos" || modoE === "encerrado") {
-            var nomesArq = cvE.arquivos || ["contestacao.docx", "contestacao.pdf", "anexos · hash ✓"];
+            var nomesArq = cvE.arquivos || daDemo(["contestacao.docx", "contestacao.pdf", "anexos · hash ✓"], ["peça", "revisão", "anexos"]);
             nomesArq.forEach(function (nome, i) {
               var ay = 96 + i * 74;
               var pendArq = nome.charAt(0) === "!";
@@ -3898,7 +3901,7 @@
             ? '<g class="anim-entra" data-chave="banner-entrega" style="animation-delay:.5s"><g transform="translate(400 384)"><rect x="-280" y="-20" width="560" height="40" rx="20" fill="' +
               (cvE.pendencias ? "#b3541e" : "#1f5139") + '" stroke="#d9bc7a" stroke-width="2"/>' +
               '<text y="7" text-anchor="middle" font-family="Marcellus,serif" font-size="17" letter-spacing="1.6" fill="#f3ecdc">' +
-              (cvE.pendencias ? "MINUTA ENTREGUE · " + cvE.pendencias + " PENDÊNCIAS" : "CASO ENCERRADO · DENTRO DO PRAZO") + "</text></g></g>"
+              (cvE.pendencias ? "MINUTA ENTREGUE · " + cvE.pendencias + " PENDÊNCIAS" : daDemo("CASO ENCERRADO · DENTRO DO PRAZO", "MINUTA ENTREGUE")) + "</text></g></g>"
             : "";
           /* a mesa termina antes da folha (x ate 326, folha comeca em
              330): mesa larga por cima da folha escondia o comeco do
@@ -4518,7 +4521,8 @@
         /* ata derivada do estado da sessao */
         var eventos = trib.ataInicio ? trib.ataInicio.slice()
           : tresTrib
-          ? ["Escolha · o advogado chamou o revisor único",
+          ? daDemo(null, ["Escolha · o advogado chamou o revisor único", "Revisão · um único agente revisa tudo"]) ||
+            ["Escolha · o advogado chamou o revisor único",
              "Revisão · um único agente revisou tudo",
              "Discordância · o revisor não concordou e ofereceu chamar mais dois vogais",
              "Vogais · o advogado chamou os dois — turma de três: revisor e vogais"]
@@ -4551,11 +4555,12 @@
         if (trib.unanime) {
           eventos.push(ampliada
             ? "Sem nova ampliação · unanimidade da turma ampliada (" + aprova + "×" + devolve + ")"
-            : "Sem ampliação · unanimidade da turma de cinco (" + aprova + "×" + devolve + ") — vogais não chamados neste ciclo");
+            : daDemo("Sem ampliação · unanimidade da turma de cinco (" + aprova + "×" + devolve + ") — vogais não chamados neste ciclo",
+                     "Votação unânime (" + aprova + "×" + devolve + ")"));
         }
         if (trib.proclamacao) {
           eventos.push("Proclamação · " + trib.proclamacao);
-          eventos.push(liberaTrib && tresTrib
+          if (daDemo(true, false)) eventos.push(liberaTrib && tresTrib
             ? "Minuta liberada para a conferência com as pendências listadas e a discordância do revisor registrada — não é peça final"
             : liberaTrib
             ? "Minuta liberada para a conferência com as pendências listadas — o conselho não transforma minuta rápida em peça final"
@@ -4578,7 +4583,7 @@
         for (var ei = ataEventosAtual.length; ei < eventos.length; ei++) {
           var liAta = document.createElement("li");
           var minAta = ei * 3;
-          liAta.innerHTML = '<span class="hora-ata">14:' + String(minAta).padStart(2, "0") + "</span><span></span>";
+          liAta.innerHTML = '<span class="hora-ata">' + daDemo("14:" + String(minAta).padStart(2, "0"), "") + "</span><span></span>";
           liAta.lastChild.textContent = eventos[ei];
           ataLista.appendChild(liAta);
         }
@@ -5029,10 +5034,38 @@
         var CONTADORES = {
           paginas_lidas: "páginas lidas", paginas_total: "páginas no total", marcadores: "marcadores conferidos",
           citacoes_conferidas: "citações conferidas", citacoes_total: "citações no total",
+          consultas: "consultas feitas", achados_total: "achados da pesquisa",
+          precedentes_verificaveis: "precedentes verificáveis",
           votos_aprovar: "votos por aprovar", votos_devolver: "votos por devolver", assentos: "assentos",
           ciclo: "ciclo", pendencias: "pendências", capitulos_feitos: "capítulos redigidos",
           capitulos_total: "capítulos no total", dias_uteis: "dias úteis até o prazo"
         };
+        /* Sala de pesquisa ligada ao registro: rotulo fechado por resultado, sem fonte nem
+           termos. Sem conector, a degradacao sai dita, com citacoes 0/0. */
+        var PESQUISA = {
+          achados: "pesquisa feita, com precedentes verificáveis a conferir na fonte",
+          sem_resultado: "pesquisa feita, sem resultado aproveitável",
+          conector_ausente: "sem conector de pesquisa nesta sessão — nenhum precedente conferido",
+          conector_falhou: "o conector de pesquisa não respondeu — nenhum precedente conferido",
+          sigilo: "pesquisa em serviço externo não feita por sigilo — nenhum precedente conferido"
+        };
+        function linhasBiblioteca(e) {
+          var p = e.pesquisa || {}, c = e.contadores || {};
+          if (p.resultado === "achados") return ["Fontes localizadas",
+            "Achados da pesquisa: " + Number(c.achados_total || 0),
+            "Precedentes verificáveis: " + Number(c.precedentes_verificaveis || 0),
+            "A conferir na fonte oficial"];
+          if (p.resultado === "sem_resultado") return ["Pesquisa feita",
+            "Consultas: " + Number(c.consultas || 0), "Sem resultado aproveitável",
+            "Citações conferidas: 0 de 0"];
+          if (PESQUISA[p.resultado]) return ["Pesquisa não realizada",
+            { conector_ausente: "Sem conector nesta sessão",
+              conector_falhou: "O conector não respondeu",
+              sigilo: "Sigilo: sem serviço externo" }[p.resultado],
+            "Nenhum precedente conferido", "Citações conferidas: 0 de 0"];
+          return ["Pesquisa em curso", "Fontes e citações", "Citação a citação",
+            "A conferir na fonte oficial"];
+        }
         var SUPERFICIE = { local_pasta: "na sua máquina, com a pasta do caso",
           local_sem_pasta: "na sua máquina, sem pasta do caso", nuvem: "em nuvem" };
         /* Fora da demonstracao, o texto de "caso simulado" sairia mentindo: troca so texto, nunca o desenho. */
@@ -5048,6 +5081,57 @@
           Array.prototype.forEach.call(document.querySelectorAll("p > b"), function (b) {
             if (b.textContent === "Protótipo visual.") b.parentElement.style.display = "none";
           });
+          /* «Sobre esta simulação» e o registro de eventos do protótipo só dizem respeito à demonstração */
+          Array.prototype.forEach.call(document.querySelectorAll("details.secundario"), function (d) {
+            var s = d.querySelector("summary");
+            if (s && /^(Sobre esta simulação|Eventos de fase)/.test(s.textContent.trim())) d.style.display = "none";
+          });
+        }
+        /* Sala do conselho: a cena do proprio prototipo (aplicarTribunal) com placar, assentos e carimbo
+           vindos do estado. Os votos entram na ordem do placar (aprovar, depois devolver); o motivo de
+           cada voto fica no acordao em texto, na conversa, e nao no estado — por isso os cartoes levam
+           so rotulos fixos, nunca a fundamentacao ficticia da demonstracao. Revisao light e turma de
+           ate tres assentos usam a bancada do revisor unico (revisor ao centro, vogais nas pontas). */
+        var POSICOES_TRES = [0, 5, 6];
+        function tribunalDoEstado(e) {
+          var c = e.contadores || {};
+          var ap = Number(c.votos_aprovar) || 0, dv = Number(c.votos_devolver) || 0;
+          var assentos = Number(c.assentos) || Math.max(5, ap + dv);
+          var ciclo = Math.max(1, Number(c.ciclo) || 1);
+          var tres = e.fase === "revisao_light" || assentos <= 3;
+          var rapida = e.metodo === "rapida";
+          var votos = tres ? [null, null, null, null, null, null, null]
+            : (assentos > 5 ? [null, null, null, null, null, null, null] : [null, null, null, null, null]);
+          var ordem = tres ? POSICOES_TRES : votos.map(function (x, i) { return i; });
+          var n = 0;
+          ordem.forEach(function (pos) {
+            if (n < ap) votos[pos] = "aprova"; else if (n < ap + dv) votos[pos] = "devolve";
+            n += 1;
+          });
+          var trib = {
+            ciclo: ciclo, falante: null, votos: votos, libera: rapida,
+            formato: tres ? "tres" : undefined,
+            fonte: tres ? (rapida ? "unicoRapida" : "unicoCompleto") : "conselhoRapida",
+            ampliacao: !tres && assentos > 5,
+            cicloTexto: (tres ? "Revisor único" : "Conselho revisor") + " · ciclo " + ciclo,
+            composicaoTexto: tres ? "Revisor único" + (assentos > 1 ? " e vogais chamados pelo advogado" : "")
+              : (assentos > 5 ? "Turma ampliada · vogais chamados pelo advogado"
+                              : "Turma de cinco chamada pelo advogado"),
+            decisaoVogais: e.checkpoint === "vogais",
+            falaNome: "Plenário",
+            fala: "O placar segue o andamento do conselho. A fundamentação de cada voto está no acórdão, na conversa."
+          };
+          if (e.carimbo === "APROVADA" || e.carimbo === "DEVOLVIDA") {
+            trib.palavra = e.carimbo;
+            trib.proclamacao = e.carimbo === "APROVADA" ? "Minuta aprovada pela maioria" : "Minuta devolvida pela maioria";
+            trib.unanime = ap === 0 || dv === 0;
+          }
+          return trib;
+        }
+        function neutralizarVotos(trib) {
+          (cartaoEls || []).forEach(function (card, i) {
+            if (card && card.fund && trib.votos[i]) card.fund.textContent = "Fundamentação registrada no acórdão, na conversa.";
+          });
         }
         function aplicarEstado(e) {
           try { pausar(); } catch (x) {}
@@ -5057,11 +5141,11 @@
           textosDoCaso(e);
           var idx = 0;
           SALAS.forEach(function (s, i) { if (s.id === e.sala) idx = i; });
-          var puladas = e.salas_puladas || [];
+          var puladas = e.salas_puladas || [], percorridas = e.percorridas;
           SALAS.forEach(function (s, i) {
             var el = salaEls[s.id]; if (!el) return;
             var st = puladas.indexOf(s.id) >= 0 ? "na"
-              : (i < idx ? "concluida" : (i === idx ? e.estado_sala : "pendente"));
+              : (i < idx ? (percorridas && percorridas.indexOf(s.id) < 0 ? "pendente" : "concluida") : (i === idx ? e.estado_sala : "pendente"));
             el.raiz.dataset.estado = st;
             if (el.estadoTxt && ROTULO[st]) el.estadoTxt.textContent = ROTULO[st];
           });
@@ -5071,8 +5155,18 @@
               elencoSessao.advogado.genero = e.genero; aplicarGenero();
             }
           } catch (x) {}
-          mostrarCenaFase(e.sala);
+          if (e.sala === "biblioteca") {
+            mostrarCenaFase(e.sala, { linhas: linhasBiblioteca(e),
+              feitos: e.estado_sala === "concluida" ? 4 : 1,
+              atual: e.estado_sala === "concluida" ? 3 : 1,
+              alerta: e.estado_sala === "ajuste" ? 1 : undefined });
+          } else if (e.sala === "conselho") {
+            try { var trib = tribunalDoEstado(e); aplicarTribunal(trib); neutralizarVotos(trib); } catch (x) { mostrarCenaFase(e.sala); }
+          } else {
+            mostrarCenaFase(e.sala, e.estado_sala === "concluida" ? undefined : { feitos: 0, atual: 0 });
+          }
           var linhas = [];
+          if (e.pesquisa && PESQUISA[e.pesquisa.resultado]) linhas.push(PESQUISA[e.pesquisa.resultado]);
           Object.keys(e.contadores || {}).forEach(function (k) {
             if (CONTADORES[k]) linhas.push(CONTADORES[k] + ": " + Number(e.contadores[k]));
           });
@@ -5080,14 +5174,27 @@
           linhas.push((e.metodo === "rapida" ? "minuta rápida" : "método completo") + " · " + (SUPERFICIE[e.superficie] || ""));
           agoraTitulo.textContent = SALAS[idx].nome + (aguardandoDecisao ? " · aguardando a sua decisão na lista de opções" : "");
           agoraTexto.textContent = linhas.join(" · ");
-          var feitas = SALAS.filter(function (s, i) { return i < idx && puladas.indexOf(s.id) < 0; }).length;
+          var feitas = SALAS.filter(function (s, i) { return i < idx && puladas.indexOf(s.id) < 0 && (!percorridas || percorridas.indexOf(s.id) >= 0); }).length;
           var total = SALAS.length - puladas.length;
           barra.style.width = (feitas / total * 100) + "%";
           progressoTxt.textContent = "Sala " + String(idx + 1).padStart(2, "0") + " de " + SALAS.length;
         }
+        document.documentElement.dataset.caso = "real";
         aplicarEstado(ESTADO);
-        if (CAMINHO && typeof fetch === "function") {
-          var ultimo = JSON.stringify(ESTADO);
+        var ultimo = JSON.stringify(ESTADO);
+        if (CAMINHO && location.protocol === "file:") {
+          /* Aberta do disco, a pagina nao pode ler o JSON; carrega o mesmo estado em script, ao lado dela. */
+          window.dsrBancaEstado = function (n) {
+            var t = JSON.stringify(n);
+            if (n && n.v === 1 && t !== ultimo) { ultimo = t; aplicarEstado(n); }
+          };
+          setInterval(function () {
+            var s = document.createElement("script");
+            s.src = CAMINHO.replace(/\.json$/, ".js") + "?" + Date.now();
+            s.onload = s.onerror = function () { s.remove(); };
+            document.head.appendChild(s);
+          }, 3000);
+        } else if (CAMINHO && typeof fetch === "function") {
           setInterval(function () {
             fetch(CAMINHO, { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (n) {
               var t = JSON.stringify(n);

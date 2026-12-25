@@ -1040,7 +1040,7 @@ def _verificar_painel(st, estado="<caso>/CONSELHO_STATUS.json"):
     if not cobertas:
         return ["painel (§3) NÃO EMITIDO: o advogado precisa VER a turma deliberando, não só o "
                 f"resultado. Rode {_codigo('painel_fragmento.py --state ' + _citar_partes(estado) + ' --registrar')} "
-                "e exiba a saída pela via da superfície: o painel é por fase, e "
+                "e exiba a saída pela via da superfície (com a banca aberta, pela sala do conselho: --superficie banca): o painel é por fase, e "
                 "reexibido a cada movimento (regimento §3 item 7)"]
 
     faltando = [p for p in passos if p not in cobertas]
@@ -1055,7 +1055,7 @@ def _verificar_painel(st, estado="<caso>/CONSELHO_STATUS.json"):
                 "atual, com menos votos que os registrados ou antes da última proclamação, e o "
                 "advogado viu outro placar. Reemita-o com "
                 f"{_codigo('painel_fragmento.py --state ' + _citar_partes(estado) + ' --registrar')}, mostre-o e declare com "
-                f"{_codigo('conselho_sessao.py exibir --state ' + _citar_partes(estado) + ' --superficie widget|artifact|arquivo --fase fim')}"]
+                f"{_codigo('conselho_sessao.py exibir --state ' + _citar_partes(estado) + ' --superficie widget|artifact|arquivo|banca --fase fim')}"]
 
 
 
@@ -1073,8 +1073,9 @@ def _verificar_painel(st, estado="<caso>/CONSELHO_STATUS.json"):
                 f"emitir o painel não é mostrá-lo ao advogado. Exiba o painel de cada fase (pela "
                 f"ferramenta de widget da superfície; sem ela, enviando o PAINEL_CONSELHO.html ao "
                 f"advogado pela ferramenta de arquivo da sessão, declarado na conversa, que se "
-                f"registra como 'arquivo'; no Cowork, o live artifact, como 'artifact') e registre "
-                f"com {_codigo('conselho_sessao.py exibir --state ' + _citar_partes(estado) + ' --superficie widget|artifact|arquivo --fase <fase>')}. "
+                f"registra como 'arquivo'; no Cowork, o live artifact, como 'artifact'; com a banca "
+                f"visual aberta, a sala do conselho dela, como 'banca') e registre "
+                f"com {_codigo('conselho_sessao.py exibir --state ' + _citar_partes(estado) + ' --superficie widget|artifact|arquivo|banca --fase <fase>')}. "
                 f"{_FRASE_MARCADOR}"]
     return []
 
@@ -1105,16 +1106,17 @@ def _verificar_painel_light(st, estado="<caso>/CONSELHO_STATUS.json"):
                 f"mostrando o painel a cada movimento"]
     if sem:
         return [f"painel_light_nao_emitido: o painel da Revisão Light não foi emitido em {', '.join(sem)}. "
-                f"Rode {cmd} a cada movimento (abertura, cada mandato, decisão) e mostre-o ao advogado"]
+                f"Rode {cmd} a cada movimento (abertura, cada mandato, decisão) e mostre-o ao advogado "
+                f"(com a banca aberta, pela sala do conselho: --superficie banca)"]
     if _fim_defasado(st, emissoes):
         return ["painel_defasado: o painel da decisão da Revisão Light foi emitido antes do último mandato ou "
                 f"da proclamação. Reemita-o com {cmd}, mostre-o e declare com "
-                f"{_codigo('conselho_sessao.py exibir --state ' + _citar_partes(estado) + ' --superficie widget|artifact|arquivo --fase fim')}"]
+                f"{_codigo('conselho_sessao.py exibir --state ' + _citar_partes(estado) + ' --superficie widget|artifact|arquivo|banca --fase fim')}"]
     sem = [p for p in PASSOS_LIGHT if p not in {_stepkey(_s(e.get("fase"))) for e in exibicoes}]
     if sem:
         return [f"painel_light_nao_exibido: o painel da Revisão Light foi emitido e não exibido em "
                 f"{', '.join(sem)}. Mostre-o pela via da superfície e declare com "
-                f"{_codigo('conselho_sessao.py exibir --state ' + _citar_partes(estado) + ' --superficie widget|artifact|arquivo --fase <fase>')}. "
+                f"{_codigo('conselho_sessao.py exibir --state ' + _citar_partes(estado) + ' --superficie widget|artifact|arquivo|banca --fase <fase>')}. "
                 f"{_FRASE_MARCADOR}"]
     return []
 

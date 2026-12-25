@@ -172,6 +172,26 @@ function GravarConferido([string]$tok) {
     try { CofreApi; return [DisseroCofreEscrita.Api]::GravarConferido($ALVO_COFRE, $tok, $VOLTAS_COFRE, $ESPERA_COFRE_MS) }
     catch { return -1 }
 }
+function AplicarAclSoUsuario([string]$caminho, [bool]$ehPasta) {
+    $u = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $s = 'S-1-5-18'
+    if ($ehPasta) {
+        $null = & icacls.exe $caminho /inheritance:r /grant:r "*${u}:(OI)(CI)F" "*${s}:(OI)(CI)F" 2>&1
+    } else {
+        $null = & icacls.exe $caminho /inheritance:r /grant:r "*${u}:F" "*${s}:F" 2>&1
+    }
+    if ($LASTEXITCODE -ne 0) {
+        throw "falha ao aplicar ACL so-usuario em: $caminho"
+    }
+}
+function RecusarReparse([string]$caminho) {
+    if (Test-Path -LiteralPath $caminho) {
+        $item = Get-Item -LiteralPath $caminho -Force
+        if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "caminho recusado por ser link simbolico ou juncao: $caminho"
+        }
+    }
+}
 function GuardarNoCofre([string]$tok) {
     # Grava o token e copia o comando que o le. 'ok'; 'cofre' se o cofre recusou ou nao guardou em
     # nenhuma volta do laco (o settings nao foi tocado); 'copia' se o token ficou no cofre e so a
@@ -183,8 +203,15 @@ function GuardarNoCofre([string]$tok) {
     $script:CacheFora = ApagarCacheLicenca
     try {
         $destino = $PASTA_COFRE
+        RecusarReparse $destino
         if (-not (Test-Path -LiteralPath $destino)) { New-Item -ItemType Directory -Path $destino -Force | Out-Null }
-        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'cabecalho.ps1') -Destination (Join-Path $destino 'cabecalho.ps1') -Force
+        RecusarReparse $destino
+        AplicarAclSoUsuario $destino $true
+        $arqDestino = Join-Path $destino 'cabecalho.ps1'
+        RecusarReparse $arqDestino
+        $bytesHelper = [System.IO.File]::ReadAllBytes((Join-Path $PSScriptRoot 'cabecalho.ps1'))
+        $null = TrocarAtomico $arqDestino $bytesHelper
+        AplicarAclSoUsuario $arqDestino $false
         return 'ok'
     } catch { $script:ErroCopia = $_.Exception.Message; return 'copia' }
 }
@@ -578,7 +605,23 @@ function SairCanalNaoConcluiu([string]$detalhe) {
     exit 4
 }
 
+function ValidarOrigemPinada([string]$origem) {
+    $hostPinado = 'dissero.bfldevlabs.studio'
+    $uri = $null
+    if (-not [System.Uri]::TryCreate($origem, [System.UriKind]::Absolute, [ref]$uri)) {
+        return $false
+    }
+    if ($uri.Scheme -ine 'https') { return $false }
+    if ($uri.UserInfo) { return $false }
+    if (-not $uri.IsDefaultPort -and $uri.Port -ne 443) { return $false }
+    if ($uri.Host -ine $hostPinado) { return $false }
+    return $true
+}
 if (-not $Token) {
+    if (-not (ValidarOrigemPinada $Origem)) {
+        Write-Host 'ativar_canal: origem fora do pin esperado (exige https://dissero.bfldevlabs.studio sem userinfo e porta padrao).' -ForegroundColor Red
+        exit 4
+    }
     $login = LerLogin $Credenciais $Origem
     if ($login.situacao -eq 'ausente') {
         Write-Host 'ativar_canal: nao ha login do conector dissero neste computador. Digite /mcp, escolha dissero e autentique com o e-mail liberado pela banca. Depois rode este comando de novo.' -ForegroundColor Red
@@ -603,7 +646,7 @@ if (-not $Token) {
     try {
         $resp = Invoke-RestMethod -Method Post -Uri "$($Origem.TrimEnd('/'))/mcp" -UserAgent $UA `
             -Headers @{ Authorization = "Bearer $($login.token)"; Accept = 'application/json, text/event-stream' } `
-            -ContentType 'application/json; charset=utf-8' -Body ([System.Text.Encoding]::UTF8.GetBytes($corpo)) -TimeoutSec 30
+            -ContentType 'application/json; charset=utf-8' -Body ([System.Text.Encoding]::UTF8.GetBytes($corpo)) -TimeoutSec 30 -MaximumRedirection 0
     } catch {
         $codigo = 0
         try { $codigo = [int]$_.Exception.Response.StatusCode } catch { $codigo = 0 }

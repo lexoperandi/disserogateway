@@ -79,6 +79,15 @@ def main():
     if not (isinstance(agent_id, str) and agent_id.strip()):
         return 0
 
+
+
+    try:
+        import escopo_sessao as _escopo
+        if not _escopo.ativo(d):
+            return 0
+    except Exception:
+        pass
+
     cwd = d.get("cwd") if isinstance(d.get("cwd"), str) and d.get("cwd").strip() else os.getcwd()
     session_id = d.get("session_id") if isinstance(d.get("session_id"), str) else None
     ledger = os.environ.get("DSR_PROV_LEDGER")

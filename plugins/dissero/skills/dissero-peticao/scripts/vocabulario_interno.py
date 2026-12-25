@@ -99,7 +99,7 @@ SUBSTITUICOES = [
 MARCAS_PESQUISA_LIBERADAS = (
     "Zetema", "JurisprudênciaIA", "JurisprudenciaIA", "IAJus", "IAJUS", "Jusratio", "JusIA", "Jus IA",
     "MinutaIA", "Fidelia", "FundamentaIA", "Fundamenta IA", "Juspilot", "Jurisprudências.ai",
-    "Exordial", "Jurisconsulto", "Wikijurídica", "Jusbrasil",
+    "Exordial", "Jurisconsulto", "Wikijurídica", "Jusbrasil", "Advocacia Aberta",
 
     "NOUS", "NOUS Pesquisa", "MCP.ai",
 )

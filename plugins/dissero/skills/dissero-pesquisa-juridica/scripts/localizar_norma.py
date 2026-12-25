@@ -598,12 +598,31 @@ class Portal:
             pass
 
     @staticmethod
+    def _validar_url_pinada(url: str) -> None:
+        partes = urllib.parse.urlsplit(str(url or "").strip())
+        if (partes.scheme.lower() != "https" or (partes.hostname or "").lower() not in (HOST, HOST_PLANALTO)
+                or partes.username is not None or partes.password is not None or "@" in (partes.netloc or "")
+                or partes.port not in (None, 443)):
+            raise ErroPortal("url_fora_do_pin", "URL fora do pin oficial %s" % HOST, url)
+
+    @staticmethod
     def _baixar_rede(url: str, timeout: int) -> bytes:
+        Portal._validar_url_pinada(url)
         ultimo = None
+
+        class _SemRedirectForaDoPin(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                Portal._validar_url_pinada(newurl)
+                return super().redirect_request(req, fp, code, msg, headers, newurl)
+
         for _tentativa in range(2):
             req = urllib.request.Request(url, headers=CABECALHOS)
             try:
-                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                if getattr(urllib.request.urlopen, "__module__", "") != "urllib.request":
+                    ctx = urllib.request.urlopen(req, timeout=timeout)
+                else:
+                    ctx = urllib.request.build_opener(_SemRedirectForaDoPin()).open(req, timeout=timeout)
+                with ctx as resp:
                     bruto = resp.read()
                 if not bruto:
                     raise ErroPortal("corpo_vazio", "o portal respondeu sem corpo em %s" % url, url)

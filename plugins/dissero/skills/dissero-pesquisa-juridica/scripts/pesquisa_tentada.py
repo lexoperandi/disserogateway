@@ -45,6 +45,7 @@
 
 
 
+
 import argparse
 import datetime
 import hashlib
@@ -58,6 +59,31 @@ try:
     import inventario_conectores as _inv
 except Exception:
     _inv = None
+
+
+def _de_vizinha(nome, skills):
+    'Importa `nome` de ao lado deste arquivo ou, se não estiver aqui, da pasta de scripts de uma skill'
+
+
+    aqui = os.path.dirname(os.path.abspath(__file__))
+    for pasta in [aqui] + [os.path.join(aqui, "..", "..", s, "scripts") for s in skills]:
+        if os.path.isfile(os.path.join(pasta, nome + ".py")):
+            pasta = os.path.normpath(pasta)
+            if pasta not in sys.path:
+                sys.path.append(pasta)
+            try:
+                if nome == "origem_conector":
+                    import origem_conector as mod
+                else:
+                    import build_precedentes as mod
+                return mod
+            except Exception:
+                return None
+    return None
+
+
+
+_origem_conector = _de_vizinha("origem_conector", ("dissero-pesquisa-juridica", "dissero-visual-law"))
 try:
     from shell_seguro import citar as _q, citar_partes as _q_partes, codigo as _codigo, com_frase_marcador
 except ImportError:
@@ -445,6 +471,33 @@ _MOTIVO_PT = {"conector_ausente": "não havia conector de pesquisa de jurisprud�
               "sigilo": "o caso é sigiloso e a pesquisa em serviço externo não foi feita"}
 
 
+def resumo_para_banca(pasta):
+    '(resumo fechado da pesquisa para a sala da biblioteca, None) ou (None, causa nomeada).'
+
+
+
+
+
+    reg, causa, _motivo, _arq = diagnosticar(pasta)
+    if reg is None:
+        return None, causa
+    r = reg.get("resultado")
+    if r == "achados":
+        achados = _achados_do_registro(reg, pasta)
+        criterio = _criterio_da_relacao()
+        verificaveis = sum(1 for a in achados
+                           if a.get("use_status") != "prohibited" and not _origem_memoria(a)
+                           and (criterio is None or criterio(a)))
+        return {"resultado": "achados", "consultas": 0, "achados_total": len(achados),
+                "precedentes_verificaveis": verificaveis}, None
+    if r == "sem_resultado":
+        return {"resultado": "sem_resultado", "consultas": len(reg.get("consultas") or []),
+                "achados_total": 0, "precedentes_verificaveis": 0}, None
+    imp = reg.get("impedimento") if isinstance(reg.get("impedimento"), dict) else {}
+    return {"resultado": imp.get("motivo"), "consultas": 0, "achados_total": 0,
+            "precedentes_verificaveis": 0}, None
+
+
 def pendencia(reg):
     'A frase da pendência para a lista da minuta, em português de advogado, ou None quando a'
 
@@ -536,8 +589,10 @@ def recusa(porque, problema, causa=None, pasta=None, arquivo=None):
         "  Não entregue a peça por outro caminho.")
 
 
-def exigir(texto, pasta, completo=False):
+def exigir(texto, pasta, completo=False, sumulas_pelos_achados=True):
     'Para o gerador da minuta: (registro ou None, pendências a listar, texto da parada ou None).'
+
+
 
 
 
@@ -555,10 +610,289 @@ def exigir(texto, pasta, completo=False):
     frase = pendencia(reg)
     if frase:
         pend.append(frase)
-    frase = pendencia_das_sumulas(texto, reg, pasta)
+    frase = pendencia_das_sumulas(texto, reg if sumulas_pelos_achados else None, pasta)
     if frase:
         pend.append(frase)
     return reg, pend, None
+
+
+
+
+
+
+
+
+
+
+
+
+_RX_CAIXA_TRECHO = re.compile(r"==\[[^\]]*\]==")
+_CAMPOS_IDENTIFICACAO = ("reference", "teor", "titulo")
+_CAMPOS_CITACAO = ("case_number", "identifier")
+
+_RX_CNJ_TEXTO = re.compile(r"(?<!\d)(?:\d{7} ?- ?\d{2} ?\. ?\d{4} ?\. ?\d ?\. ?\d{2} ?\. ?\d{4}|\d{20})(?!\d)")
+
+_SIGLAS = (("E-ED-RR", "e-ed-rr"), ("E-RR", "e-rr"), ("AgInt", "agint"), ("AGINT", "agint"), ("AgRg", "agrg"),
+           ("AGRG", "agrg"), ("AREsp", "aresp"), ("ARESP", "aresp"), ("EREsp", "eresp"), ("ERESP", "eresp"),
+           ("EDcl", "edcl"), ("EDCL", "edcl"), ("REsp", "resp"), ("RESP", "resp"), ("Resp", "resp"),
+           ("ADPF", "adpf"), ("ADI", "adi"), ("ADC", "adc"), ("AIRR", "airr"), ("ARE", "are"), ("RHC", "rhc"),
+           ("RMS", "rms"), ("IRDR", "irdr"), ("IAC", "iac"), ("IRR", "irr"), ("ROT", "ro"), ("RO", "ro"),
+           ("RR", "rr"), ("RE", "re"), ("HC", "hc"), ("MS", "ms"), ("AP", "ap"), ("AI", "ai"), ("Rcl", "rcl"),
+           ("RCL", "rcl"), ("Aresp", "aresp"), ("AResp", "aresp"), ("RExt", "re"), ("REXT", "re"), ("Pet", "pet"))
+
+
+
+
+_SIGLAS_AMBIGUAS = ((r"Ap", "ap"), (r"Ag", "ai"), (r"CC", "cc"))
+_SIGLAS_FORMA = ((r"Ap\.?\s?C[íi]v|Ap\.?\s?Crim", "ap"),)
+_RX_TRIBUNAL_ANTES = re.compile(r"\b(?:STF|STJ|TST|TSE|STM|TNU|TJ[A-Z]{2,4}|TRF\s?-?\s?\d|TRT\s?-?\s?\d{1,2}|"
+                                r"TRE\s?-?\s?[A-Z]{2})\b[\s,.:;–-]*$")
+
+_RX_CEP = re.compile(r"\d{2}\.?\d{3}-\d{3}")
+
+
+_RX_PROCESSO_ANTES = re.compile(r"(?i)\b(?:autos|processo|proc\.)(?:\s+d[oe]\s+processo)?"
+                                r"(?:\s*(?:n\.?\s?[ºo°]\.?|n\.|n[úu]mero)|\s*:)?\s*(?:[A-Z][A-Za-z]{1,6}\s+)?[–-]?\s*$")
+
+_RX_QUALIFICA = r"(?:\s+(?i:repetitivo|representativo\s+d[ae]\s+controv[ée]rsia|afetado))?"
+
+_EXTENSO = ((r"agravo\s+(?:interno\s+|regimental\s+)?(?:em|no)\s+recurso\s+especial", "aresp"),
+            (r"agravo\s+(?:interno\s+|regimental\s+)?(?:em|no)\s+recurso\s+extraordin[áa]rio", "are"),
+            (r"agravo\s+de\s+instrumento\s+em\s+recurso\s+de\s+revista", "airr"),
+            (r"embargos\s+de\s+diverg[êe]ncia(?:\s+(?:em|no)\s+recurso\s+especial)?", "eresp"),
+            (r"embargos\s+de\s+declara[çc][ãa]o", "edcl"),
+            (r"recurso\s+(?:ordin[áa]rio\s+)?em\s+habeas\s+corpus", "rhc"),
+            (r"recurso\s+(?:ordin[áa]rio\s+)?em\s+mandado\s+de\s+seguran[çc]a", "rms"),
+            (r"recurso\s+especial", "resp"), (r"recurso\s+extraordin[áa]rio", "re"),
+            (r"recurso\s+de\s+revista", "rr"), (r"recurso\s+ordin[áa]rio(?:\s+trabalhista)?", "ro"),
+            (r"habeas\s+corpus", "hc"), (r"mandado\s+de\s+seguran[çc]a", "ms"),
+            (r"agravo\s+de\s+instrumento", "ai"), (r"agravo\s+interno", "agint"), (r"agravo\s+regimental", "agrg"),
+            (r"agravo(?:\s+em\s+execu[çc][ãa]o(?:\s+penal)?)?", "agravo"),
+            (r"apela[çc][ãa]o(?:\s+c[íi]vel|\s+criminal)?", "ap"), (r"embargos(?:\s+infringentes)?", "embargos"),
+            (r"a[çc][ãa]o\s+direta\s+de\s+inconstitucionalidade", "adi"),
+            (r"argui[çc][ãa]o\s+de\s+descumprimento\s+de\s+preceito\s+fundamental", "adpf"),
+            (r"reclama[çc][ãa]o", "rcl"))
+
+_RX_LIGA_NUMERO = (_RX_QUALIFICA
+                   + r"\.?(?:\s*-\s*|\s+)?(?:(?:n\.?\s?[ºo°]\.?|n\.|n[úu]mero)\s*)?(\d[\d.\-/]*\d|\d)")
+
+_RX_CLASSES = [(re.compile(r"(?<![\w/-])(" + "|".join(re.escape(s) for s, f in _SIGLAS if f == fam) + r")"
+                           + _RX_LIGA_NUMERO), fam, False)
+               for fam in dict.fromkeys(f for _s, f in _SIGLAS)]
+_RX_CLASSES += [(re.compile(r"(?<![\w/-])(" + rx + r")" + _RX_LIGA_NUMERO), fam, False) for rx, fam in _SIGLAS_FORMA]
+_RX_CLASSES += [(re.compile(r"(?<![\w/-])(" + rx + r")" + _RX_LIGA_NUMERO, re.I), fam, False) for rx, fam in _EXTENSO]
+_RX_CLASSES += [(re.compile(r"(?<![\w/-])(" + rx + r")" + _RX_LIGA_NUMERO), fam, True)
+                for rx, fam in _SIGLAS_AMBIGUAS]
+_AGRAVOS = frozenset({"agravo", "ai", "agint", "agrg", "aresp", "are", "airr"})
+_EMBARGOS = frozenset({"embargos", "edcl", "eresp", "e-rr", "e-ed-rr"})
+
+
+def _digitos_do_numero(trecho):
+    'Os dígitos do número de um julgado citado («1.888.888/SP» → «1888888»), sem a UF nem o ano depois'
+
+    m = re.search(r"\d[\d.\-]*", trecho or "")
+    return re.sub(r"\D", "", m.group(0)) if m else ""
+
+
+def _numero_que_identifica(token, dig):
+    'O número serve para identificar julgado? Três dígitos ou mais, algum diferente de zero, e não um ano'
+
+    return (len(dig) >= 3 and re.search(r"[1-9]", dig) is not None
+            and not re.fullmatch(r"(?:19|20)\d{2}", (token or "").strip()))
+
+
+def _numero_do_processo(texto, inicio):
+    'O número CNJ que começa em `inicio` é o de um processo referido («Processo nº», «nos autos do processo'
+
+    antes = texto[max(0, inicio - 120):inicio]
+    m = _RX_PROCESSO_ANTES.search(antes)
+    return bool(m) and not _RX_TRIBUNAL_ANTES.search(antes[:m.start()])
+
+
+def _extrair_julgados(texto, com_processo=False):
+    '[(como citado, classe ou None, dígitos)] dos julgados no texto, na ordem: o número CNJ (pela forma,'
+
+
+    texto = texto or ""
+    achados = []
+    mascarado = list(texto)
+    for m in _RX_CNJ_TEXTO.finditer(texto):
+        if com_processo or not _numero_do_processo(texto, m.start()):
+            achados.append((m.start(), m.end(), re.sub(r"\s+", " ", m.group(0)), None,
+                            re.sub(r"\D", "", m.group(0))))
+        mascarado[m.start():m.end()] = "#" * (m.end() - m.start())
+    mascarado = "".join(mascarado)
+    vistos = []
+    for rx, fam, forte in _RX_CLASSES:
+        for m in rx.finditer(mascarado):
+            if any(a <= m.start(2) < b for a, b in vistos):
+                continue
+            num = m.group(2)
+            dig = _digitos_do_numero(num)
+            if not _numero_que_identifica(num.split("/")[0], dig) or _RX_CEP.fullmatch(num):
+                continue
+            fim = m.end()
+            uf = re.match(r"/\s?([A-Z]{2})\b", mascarado[fim:]) if not num.endswith("/") else None
+            if forte and not (uf or _RX_TRIBUNAL_ANTES.search(mascarado[max(0, m.start() - 40):m.start()])):
+                continue
+            cit = re.sub(r"\s+", " ", texto[m.start():fim] + (uf.group(0).replace(" ", "") if uf else ""))
+            vistos.append((m.start(2), m.end(2)))
+            achados.append((m.start(), fim, cit.strip().rstrip(".,;:-/"), fam, dig))
+    achados.sort(key=lambda x: x[0])
+    return [(cit, fam, dig) for _a, _b, cit, fam, dig in achados]
+
+
+def julgados_citados(texto):
+    'Julgados citados no texto, fora das caixas de jurisprudência a conferir, sem repetir:'
+
+    limpo = _RX_CAIXA_TRECHO.sub(lambda m: " " * len(m.group(0)), texto or "")
+    unicos, vistos = [], set()
+    for cit, fam, dig in _extrair_julgados(limpo):
+        if (fam, dig) not in vistos:
+            vistos.add((fam, dig))
+            unicos.append((cit, fam, dig))
+    return unicos
+
+
+def _classes_compativeis(f, g):
+    if f is None or g is None or f == g:
+        return True
+    if "agravo" in (f, g):
+        return {f, g} <= _AGRAVOS
+    if "embargos" in (f, g):
+        return {f, g} <= _EMBARGOS
+    return False
+
+
+def _origem_memoria(achado):
+    'A origem do achado NÃO é de pesquisa (fora da lista fechada de `origem_conector`)? Sem a cópia do'
+
+    d = achado.get("discovery") if isinstance(achado.get("discovery"), dict) else {}
+    if _origem_conector is None or not hasattr(_origem_conector, "origem_de_pesquisa"):
+        return True
+    return not _origem_conector.origem_de_pesquisa(d.get("provider"))
+
+
+def _chaves_do_achado(a):
+    'As chaves (classe ou None, dígitos) que identificam o achado: os julgados da referência, do teor, do'
+
+
+    c = a.get("citation") if isinstance(a.get("citation"), dict) else {}
+    chaves = set()
+    for v in [a.get(k) for k in _CAMPOS_IDENTIFICACAO] + [c.get(k) for k in _CAMPOS_CITACAO]:
+        if isinstance(v, str):
+            chaves |= {(fam, dig) for _cit, fam, dig in _extrair_julgados(v, com_processo=True)}
+    if not any(fam for fam, _d in chaves):
+        for v in (c.get(k) for k in _CAMPOS_CITACAO):
+            if isinstance(v, str):
+                m = re.search(r"\d[\d.\-]*\d|\d", v)
+                dig = _digitos_do_numero(m.group(0)) if m else ""
+                if m and _numero_que_identifica(m.group(0), dig):
+                    chaves.add((None, dig))
+    return chaves
+
+
+def _criterio_da_relacao():
+    'O critério da relação da rápida (`build_precedentes` da Visual Law, ao lado ou na skill vizinha): o'
+
+
+    _bp = _de_vizinha("build_precedentes", ("dissero-visual-law",))
+    if _bp is None:
+        return None
+    try:
+        catalogo = _bp._catalogo_oficial()
+        return lambda a: bool(_bp.precedentes_usados([a])) and not _bp.motivos_nao_verificavel(a, catalogo)
+    except Exception:
+        return None
+
+
+def _achados_do_registro(reg, pasta):
+    """Os achados do registro da pesquisa, ou [] sem achados registrados (ou ilegíveis)."""
+    if (reg or {}).get("resultado") != "achados":
+        return []
+    arq = reg["achados"]["arquivo"]
+    arq = arq if os.path.isabs(arq) else os.path.join(pasta, arq)
+    try:
+        with open(arq, encoding="utf-8") as fh:
+            dados = json.load(fh)
+    except Exception:
+        return []
+    return [a for a in ((dados.get("achados") or []) if isinstance(dados, dict) else []) if isinstance(a, dict)]
+
+
+def _chaves_dos_achados(reg, pasta):
+    """(chaves dos achados que contam como pesquisados, chaves de todos os registrados)."""
+    criterio = _criterio_da_relacao()
+    validos, todos = set(), set()
+    for a in _achados_do_registro(reg, pasta):
+        ch = _chaves_do_achado(a)
+        todos |= ch
+        if a.get("use_status") == "prohibited" or _origem_memoria(a):
+            continue
+        if criterio is not None and not criterio(a):
+            continue
+        validos |= ch
+    return validos, todos
+
+
+def _casa(fam, dig, chaves):
+    return any(dig == d and _classes_compativeis(fam, f) for f, d in chaves)
+
+
+def _cnj_errado(numero):
+    """(dv informado, dv correto) do CNJ citado cujo dígito verificador não fecha, ou None."""
+    try:
+        import numero_cnj
+    except Exception:
+        return None
+    if numero_cnj.normalizar(numero) is None or numero_cnj.validar(numero_cnj.normalizar(numero)):
+        return None
+    return numero_cnj.normalizar(numero)[7:9], numero_cnj.dv_correto(numero_cnj.normalizar(numero))
+
+
+def julgados_fora_da_pesquisa(texto, reg, pasta):
+    'Os julgados citados no texto que não contam como pesquisados: ([sem registro nos achados],'
+
+    validos, todos = _chaves_dos_achados(reg, pasta)
+    sem_registro, fora_da_relacao = [], []
+    for cit, fam, dig in julgados_citados(texto):
+        if _casa(fam, dig, validos):
+            continue
+        (fora_da_relacao if _casa(fam, dig, todos) else sem_registro).append(cit)
+    return sem_registro, fora_da_relacao
+
+
+def _lista(itens):
+    return "; ".join(itens[:12]) + ("; e outros" if len(itens) > 12 else "")
+
+
+def pendencias_dos_julgados(texto, reg, pasta):
+    'As pendências dos julgados citados: os de fora da pesquisa (de memória, ou registrados sem entrar na'
+
+
+    pend = []
+    sem_registro, fora_da_relacao = julgados_fora_da_pesquisa(texto, reg, pasta)
+    if sem_registro:
+        pend.append("julgado citado fora da pesquisa, sem registro nos achados (de memória, não pesquisado nem "
+                    "conferido): " + _lista(sem_registro)
+                    + ". Pesquise-o e registre os achados, ou retire-o da peça antes do protocolo")
+    if fora_da_relacao:
+        pend.append("julgado citado fora da pesquisa verificável: está nos achados, mas fica fora da relação de "
+                    "precedentes (sem identificação verificável na fonte oficial, ou de origem fora da lista de "
+                    "conectores de pesquisa): " + _lista(fora_da_relacao)
+                    + ". Complete a identificação na fonte oficial e gere a relação de novo, ou retire-o da peça "
+                    "antes do protocolo")
+    errados = []
+    limpo = _RX_CAIXA_TRECHO.sub(lambda m: " " * len(m.group(0)), texto or "")
+    cnjs = dict.fromkeys(cit for cit, _fam, _d in _extrair_julgados(limpo, com_processo=True))
+    for cit in cnjs:
+        e = _cnj_errado(cit)
+        if e:
+            errados.append(f"{cit} (informado {e[0]}, correto seria {e[1]})")
+    if errados:
+        pend.append("número CNJ citado com dígito verificador errado: " + _lista(errados)
+                    + ". O número não confere: corrija-o na fonte oficial antes do protocolo")
+    return pend
 
 
 def pendencia_das_sumulas(texto, reg, pasta):

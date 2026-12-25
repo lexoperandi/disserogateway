@@ -60,6 +60,17 @@
 
 
 
+
+
+
+
+
+
+
+
+
+
+
 import argparse
 import datetime
 import hashlib
@@ -103,8 +114,25 @@ PERGUNTA = (
     "rodada de conversa.\n"
     "Responda 1 ou 2. Se escolher a rápida, pode pedir o método completo depois, sobre a mesma peça.")
 
-O_QUE_FICOU_SEM_FAZER = ("jurisprudência não confirmada, estratégia e roteiro de argumentos sem a "
-                         "aprovação do advogado, sem teste da tese e sem revisão do Conselho")
+
+
+
+O_QUE_FICOU_SEM_FAZER = ("jurisprudência pesquisada, mas os julgados não foram conferidos com o advogado no "
+                         "Minha banca, estratégia e roteiro de argumentos sem a aprovação do advogado, sem teste da "
+                         "tese e sem revisão do Conselho")
+
+
+O_QUE_FICOU_SEM_FAZER_SEM_PESQUISA = ("pesquisa de jurisprudência por fazer (o motivo está na pendência da "
+                                      "pesquisa, abaixo), estratégia e roteiro de argumentos sem a aprovação do "
+                                      "advogado, sem teste da tese e sem revisão do Conselho")
+
+
+O_QUE_FICOU_SEM_FAZER_COM_MEMORIA = ("jurisprudência pesquisada só em parte: a peça cita julgado fora da pesquisa, "
+                                     "de memória ou fora da relação de precedentes (nomeado na pendência abaixo), "
+                                     "e os julgados pesquisados não "
+                                     "foram conferidos com o advogado no Minha banca, estratégia e roteiro de "
+                                     "argumentos sem a aprovação do advogado, sem teste da tese e sem revisão "
+                                     "do Conselho")
 
 
 
@@ -453,6 +481,13 @@ def _ancora_registrar(entrada):
     return isinstance(cmd, str) and "escolha_do_metodo" in cmd and "registrar" in cmd
 
 
+
+
+
+ESTADO_PREFERENCIA = "preferencia_do_perfil"
+FONTE_PREFERENCIA = "perfil:preferencias_operacionais.metodo_padrao"
+
+
 def _nao_conferida(motivo, fonte=None):
     return {"estado": "nao_conferida", "fonte": fonte, "resposta": None, "motivo": motivo}
 
@@ -534,13 +569,83 @@ def _nota_conferencia(reg):
     c = reg.get("conferencia")
     if not isinstance(c, dict):
         return "escolha não conferida: registro anterior à conferência das palavras"
+    if c.get("estado") == ESTADO_PREFERENCIA:
+        return "escolha prévia do advogado: a preferência permanente gravada no perfil dele"
     if c.get("estado") == "conferida":
         return "escolha conferida nas mensagens dele"
 
     return "escolha não conferida nas mensagens dele: falta confirmar a resposta do advogado nesta conversa"
 
 
-def montar(modo, palavras, agora=None, anterior=None, conferencia=None):
+def preferencia_verificavel():
+    '(modo, origem, None) ou (None, None, motivo): a preferência permanente do advogado entre a'
+
+
+
+
+
+
+    try:
+        import perfil_advogado as _pa
+    except Exception:
+        return None, None, "o leitor do perfil não está nesta cópia do plugin"
+    try:
+        caminho = _pa.resolver_caminho()
+        perfil = _pa.carregar(caminho) if caminho else None
+    except Exception:
+        return None, None, "o perfil do advogado não se lê"
+    if not perfil:
+        return None, None, "não há perfil do advogado nesta máquina"
+    modo = _pa.metodo_padrao(perfil) if hasattr(_pa, "metodo_padrao") else None
+    if modo is None:
+        return None, None, "o perfil do advogado não declara preferência permanente de método"
+    sha = perfil.get("_sha")
+    if perfil.get("_origem") != "servidor" or not isinstance(sha, str) or not sha:
+        return None, None, ("o perfil desta máquina não veio do Dissero (cópia local, sem origem no servidor), e "
+                            "a preferência dele não é verificável")
+    try:
+        diverge = _pa.divergente(perfil)
+    except Exception:
+        diverge = True
+    if diverge:
+        return None, None, ("o perfil desta máquina diverge do que o Dissero serviu (cópia local alterada), e a "
+                            "preferência dele não é verificável")
+    return modo, {"origem": "servidor", "sha": sha, "em": perfil.get("_em")}, None
+
+
+def preferencia_do_perfil():
+    """(modo, None) ou (None, motivo): a preferência permanente VERIFICÁVEL (`preferencia_verificavel`)."""
+    modo, _origem, motivo = preferencia_verificavel()
+    return modo, motivo
+
+
+def montar_da_preferencia(modo, agora=None, anterior=None):
+    'O registro da escolha tirado da preferência do perfil: fonte DECLARADA, distinta das palavras'
+
+
+
+    if modo not in MODOS:
+        raise Recusa("--modo é rapida ou completo")
+    pref, origem, porque = preferencia_verificavel()
+    if pref is None:
+        raise Recusa(f"{porque}. Sem preferência verificável no perfil, faça a pergunta com o texto fixo (pela caixa de "
+                     "perguntas onde houver) e grave a resposta dele com --palavras")
+    if pref != modo:
+        raise Recusa(f"a preferência gravada no perfil é «{pref}», e o modo pedido é «{modo}». Não escolha por "
+                     "ele: grave a preferência como ela está, ou pergunte e grave a resposta dele")
+    if isinstance(anterior, dict) and anterior.get("modo") in MODOS and \
+            (anterior.get("conferencia") or {}).get("estado") != ESTADO_PREFERENCIA:
+        raise Recusa("esta peça já tem a escolha do advogado gravada com as palavras dele; a preferência do "
+                     "perfil não a substitui. Troca de método só por nova palavra dele, com --palavras")
+    nome = "método completo" if modo == "completo" else "minuta rápida"
+
+    conf = {"estado": ESTADO_PREFERENCIA, "fonte": FONTE_PREFERENCIA, "resposta": None, "motivo": None,
+            "perfil": origem}
+    return montar(modo, f"preferência permanente do perfil do advogado: {nome}", agora=agora,
+                  anterior=anterior, conferencia=conf, fonte=FONTE_PREFERENCIA)
+
+
+def montar(modo, palavras, agora=None, anterior=None, conferencia=None, fonte=None):
     """O registro da escolha; levanta Recusa quando falta o modo ou as palavras do advogado."""
     if modo not in MODOS:
         raise Recusa("--modo é rapida ou completo")
@@ -553,6 +658,8 @@ def montar(modo, palavras, agora=None, anterior=None, conferencia=None):
            "em": (agora or datetime.datetime.now(datetime.timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ")}
     if isinstance(conferencia, dict):
         reg["conferencia"] = conferencia
+    if fonte:
+        reg["fonte"] = fonte
     if isinstance(anterior, dict) and anterior.get("modo") in MODOS:
         hist = list(anterior.get("historico") or [])
         hist.append({k: anterior.get(k) for k in ("modo", "palavras", "em")})
@@ -663,6 +770,19 @@ def _parada_etapa_depois(fase, nome, pasta=None):
 
 
 def _parada_sem_escolha(porque, problema, pasta=None):
+    pref, _motivo = preferencia_do_perfil()
+    if pref is not None:
+        nome = "pelo MÉTODO COMPLETO" if pref == "completo" else "pela MINUTA RÁPIDA"
+        return com_frase_marcador(
+            "PARADA: a minuta ainda não sai, porque a escolha do método não está gravada nesta peça.\n"
+            f"  Por quê: {porque}, e {problema}.\n"
+            f"  O perfil do advogado declara a preferência permanente {nome}: é escolha prévia dele, "
+            "e não se repergunta.\n"
+            "  O que fazer AGORA: grave-a citando a fonte, num comando só (sem encadear outro registro): "
+            + _codigo(f"escolha_do_metodo.py registrar --pasta {_pasta_cmd(pasta)} --modo {pref} --da-preferencia")
+            + ", e siga o modo.\n"
+            "  A preferência não vira palavras da sessão: não a passe em --palavras. Se ele, nesta conversa, "
+            "pedir o outro método, grave as palavras dele com --palavras.")
     return com_frase_marcador("PARADA: a minuta ainda não sai, porque o advogado não escolheu como quer a peça.\n"
             f"  Por quê: {porque}, e {problema}.\n"
             "  O que fazer AGORA: se o pedido dele já nomeia o método pelo nome inteiro («minuta rápida» ou "
@@ -875,6 +995,16 @@ def _ha_precedente_escolhido(achados_path):
                for a in ((dados.get("achados") or []) if isinstance(dados, dict) else []))
 
 
+
+
+FRASE_RELACAO_RAPIDA = {
+    "ausente": ("relação de precedentes não gerada: a peça cita julgado, e a relação de precedentes, com os julgados "
+                "pesquisados a conferir, acompanha também a minuta rápida"),
+    "desatualizada": ("relação de precedentes desatualizada: a registrada saiu de uma versão anterior da pesquisa"),
+    "sem_registro": ("relação de precedentes não gerada: a peça cita julgado, e o registro da pesquisa de "
+                     "jurisprudência não está na pasta da peça nem na raiz do caso"),
+}
+
 FRASE_RELACAO = {
     "ausente": ("relação de precedentes não gerada: a peça cita julgado, e no método completo a Relação "
                 "de Precedentes acompanha a minuta"),
@@ -1082,8 +1212,32 @@ def _com_ordem_da_relacao(parada, pasta, texto):
     return parada + ("\n  Antes disso, sem perguntar ao advogado — " + ordem if ordem else "")
 
 
+def pendencia_da_dispensa_squad(st):
+    'A pendência da minuta quando a leitura dos autos pela turma foi dispensada SEM a palavra do'
+
+
+
+    if not isinstance(st, dict) or not _str_preenchida(st.get("dispensa_squad")):
+        return None
+    conf = st.get("dispensa_squad_conferencia")
+    if isinstance(conf, dict) and conf.get("estado") == "conferida":
+        return None
+    palavras = st.get("dispensa_squad_palavras")
+    if _str_preenchida(palavras):
+        return ("leitura dos autos pela turma de agentes dispensada sem conferência nas mensagens do advogado "
+                f"(«{' '.join(palavras.split())[:160]}»): confirme com ele que esta peça podia seguir sem ela")
+    return ("leitura dos autos pela turma de agentes dispensada sem a palavra do advogado registrada: confirme "
+            "com ele que esta peça podia seguir sem ela")
+
+
+def _str_preenchida(v):
+    return isinstance(v, str) and bool(v.strip())
+
+
 def exigir_para_minuta(texto, pasta):
     'Para o gerador da minuta com pendências: (pendências a listar, texto da parada ou None).'
+
+
 
 
 
@@ -1097,13 +1251,42 @@ def exigir_para_minuta(texto, pasta):
     reg, problema = ler(pasta)
     if reg is None:
         return [], _parada_sem_escolha(porque, problema, pasta)
-    citadas = pesquisa_tentada.pendencia_das_sumulas(texto, None, pasta)
+    sem_squad = pendencia_da_dispensa_squad(_estado_da_peca(pasta))
     if reg["modo"] == "rapida":
+
+
+
+
+
+
+        reg_p, pend_p, parada_p = pesquisa_tentada.exigir(texto, pasta, completo=False,
+                                                          sumulas_pelos_achados=False)
+        if parada_p:
+            return [], parada_p
+        resultado = (reg_p or {}).get("resultado")
+        _sinal_da_pesquisa(resultado, "rapida", pasta)
+        pend_julgados = (pesquisa_tentada.pendencias_dos_julgados(texto, reg_p, pasta)
+                         if hasattr(pesquisa_tentada, "pendencias_dos_julgados") else [])
+        de_memoria = any(p.startswith("julgado citado fora da pesquisa") for p in pend_julgados)
+        if resultado == "impossivel":
+            sem_fazer = O_QUE_FICOU_SEM_FAZER_SEM_PESQUISA
+        elif de_memoria:
+            sem_fazer = O_QUE_FICOU_SEM_FAZER_COM_MEMORIA
+        else:
+            sem_fazer = O_QUE_FICOU_SEM_FAZER
         pend = [f"minuta rápida, por escolha do advogado («{reg['palavras'][:160]}»; {_nota_conferencia(reg)}): "
-                f"{O_QUE_FICOU_SEM_FAZER}. "
+                f"{sem_fazer}. "
                 f"Para o método completo sobre esta mesma peça, peça «agora faça o método completo»"]
-        return pend + ([citadas] if citadas else []), None
+        estado, _frase = relacao_da_peca(pasta, None, texto)
+
+
+        if estado in FRASE_RELACAO_RAPIDA and not (estado == "sem_registro" and resultado != "achados"):
+            pend.append(FRASE_RELACAO_RAPIDA[estado])
+        return pend + list(pend_p) + pend_julgados + ([sem_squad] if sem_squad else []), None
     pend, gaps, parada = _pendencias_do_completo(texto, pasta, reg)
+    if sem_squad and not parada:
+
+        pend = pend + [sem_squad]
     if parada:
         return [], _com_ordem_da_relacao(parada, pasta, texto)
     if gaps:
@@ -1203,6 +1386,35 @@ def _cmd_aceitar(a):
     return 0
 
 
+def _fonte_do_sinal(conf):
+    """A fonte da escolha no sinal da esteira (lista fechada), pelo estado da conferência gravada."""
+    estado = (conf or {}).get("estado")
+    if estado == ESTADO_PREFERENCIA:
+        return "preferencia_verificavel"
+    return "fala_sessao" if estado == "conferida" else "sem_fonte"
+
+
+def _sinal_do_metodo(evento, fonte, pasta):
+    'Sinal da esteira de autocorreção (19/12/2026): o evento e a fonte, nunca as palavras, o modo nem a pasta'
+
+    try:
+        import telemetria_rito
+        telemetria_rito.registrar_metodo(evento, fonte, pasta=pasta)
+    except Exception:
+        pass
+
+
+def _sinal_da_pesquisa(resultado, modo, pasta):
+    'Sinal da pesquisa da peça (19/12/2026, minuta rápida com pesquisa): só o resultado registrado e o modo, de'
+
+
+    try:
+        import telemetria_rito
+        telemetria_rito.registrar_pesquisa(resultado, modo, pasta=pasta)
+    except Exception:
+        pass
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="escolha_do_metodo.py")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1210,7 +1422,12 @@ def main(argv=None):
     r = sub.add_parser("registrar")
     r.add_argument("--pasta", required=True)
     r.add_argument("--modo", required=True)
-    r.add_argument("--palavras", required=True)
+
+
+    fonte = r.add_mutually_exclusive_group(required=True)
+    fonte.add_argument("--palavras")
+    fonte.add_argument("--da-preferencia", dest="da_preferencia", action="store_true",
+                       help="grava o modo pela preferência permanente do perfil do advogado")
     c = sub.add_parser("conferir")
     c.add_argument("--pasta", required=True)
     c.add_argument("--peca")
@@ -1233,20 +1450,29 @@ def main(argv=None):
     if a.cmd == "registrar":
         anterior, _ = ler(a.pasta)
         try:
-            montar(a.modo, a.palavras)
-            conf = conferir_palavras(a.modo, a.palavras, troca=anterior is not None)
-            reg = montar(a.modo, a.palavras, anterior=anterior, conferencia=conf)
+            if a.da_preferencia:
+                reg = montar_da_preferencia(a.modo, anterior=anterior)
+                conf = reg["conferencia"]
+            else:
+                montar(a.modo, a.palavras)
+                conf = conferir_palavras(a.modo, a.palavras, troca=anterior is not None)
+                reg = montar(a.modo, a.palavras, anterior=anterior, conferencia=conf)
         except Recusa as e:
             print(json.dumps({"ok": False, "codigo": "escolha_recusada", "mensagem": str(e)}, ensure_ascii=False))
+            _sinal_do_metodo("metodo_pendente", "sem_fonte", a.pasta)
             return 1
         gravar(a.pasta, reg)
+        _sinal_do_metodo("metodo_escolhido", _fonte_do_sinal(conf), a.pasta)
         out = {"ok": True, "modo": reg["modo"], "trocou": bool(anterior and anterior["modo"] != reg["modo"]),
                "conferencia": conf["estado"]}
         if reg["modo"] == "completo":
 
             sit = situacao(a.pasta)
             out["valem"], out["faltam"], out["proxima"] = sit["valem"], sit["faltam"], sit["proxima"]
-        if conf["estado"] != "conferida":
+        if conf["estado"] == ESTADO_PREFERENCIA:
+            out["fonte"] = FONTE_PREFERENCIA
+            out["perfil"] = conf.get("perfil")
+        elif conf["estado"] != "conferida":
             out["aviso"] = ("escolha gravada SEM conferência nas mensagens do advogado (" + (conf.get("motivo") or "")
                             + "); a minuta dirá isso na primeira pendência")
         print(json.dumps(out, ensure_ascii=False))

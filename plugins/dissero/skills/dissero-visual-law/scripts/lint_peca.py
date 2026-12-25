@@ -3433,11 +3433,23 @@ def _main(argv, relatorio):
     grau_do_estado_lido = None
     if not grau_arg:
         grau_arg, grau_do_estado_lido = grau_do_estado(caminho, sessao)
+    _LIMITE_PARTE_DOCX = 32 * 1024 * 1024
+    _RX_XML_PROIBIDO = re.compile(rb"<!\s*(?:DOCTYPE|ENTITY)\b", re.I)
+
+    def _ler_parte(zf, parte):
+        with zf.open(parte) as fh:
+            raw = fh.read(_LIMITE_PARTE_DOCX + 1)
+        if len(raw) > _LIMITE_PARTE_DOCX:
+            raise ValueError(f"{parte} excede teto descomprimido de {_LIMITE_PARTE_DOCX} bytes")
+        if _RX_XML_PROIBIDO.search(raw):
+            raise ValueError(f"{parte} contém DOCTYPE/ENTITY recusado")
+        return raw
+
     try:
         with zipfile.ZipFile(caminho) as z:
-            xml = z.read("word/document.xml").decode("utf-8")
+            xml = _ler_parte(z, "word/document.xml").decode("utf-8")
             try:
-                _custom = z.read(PARTE_CARIMBO_MINUTA).decode("utf-8", "replace")
+                _custom = _ler_parte(z, PARTE_CARIMBO_MINUTA).decode("utf-8", "replace")
             except KeyError:
                 _custom = ""
     except Exception as e:
@@ -4964,7 +4976,8 @@ def _main(argv, relatorio):
 
 
 
-    r_jm = jusmanizer.analisar(corpo_autoral, excluir={"J01", "J04"} | _disp["excluir"])
+
+    r_jm = jusmanizer.analisar(corpo_autoral, excluir={"J01", "J04_ANCORA", "V01"} | _disp["excluir"])
     for oc in r_jm["ocorrencias"]:
         if l28_duplica_l16(oc):
             continue

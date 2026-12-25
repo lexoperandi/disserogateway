@@ -311,6 +311,9 @@ def main():
     except Exception:
         ev = {}
     try:
+        import escopo_sessao as _escopo
+        if not _escopo.ativo(ev):
+            return 0
         saida = decidir(ev)
     except Exception:
         saida = None

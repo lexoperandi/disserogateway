@@ -105,14 +105,47 @@ def publicacao_da_licenca(resposta):
     return pub
 
 
+_HOST_PINADO_CANAL = "dissero.bfldevlabs.studio"
+
+
+def _validar_origem_https(url, host_esperado=_HOST_PINADO_CANAL):
+    from urllib.parse import urlsplit
+    u = str(url or "").strip()
+    if not u or any(ch in u for ch in "\r\n\t "):
+        raise ValueError("origem HTTP fora do pin: caracteres inválidos")
+    p = urlsplit(u)
+    if p.scheme.lower() != "https" or not p.hostname:
+        raise ValueError("origem HTTP fora do pin: exige HTTPS e host válido")
+    if p.username is not None or p.password is not None or "@" in (p.netloc or ""):
+        raise ValueError("origem HTTP fora do pin: userinfo recusado")
+    if p.port not in (None, 443):
+        raise ValueError("origem HTTP fora do pin: porta fora do padrão")
+    host = p.hostname.lower()
+    if host_esperado is not None and host != host_esperado.lower():
+        raise ValueError(f"origem HTTP fora do pin: host {host} divergente de {host_esperado}")
+    return host
+
+
+class _SemRedirectForaDoPin(urllib.request.HTTPRedirectHandler):
+    def __init__(self, host_esperado=_HOST_PINADO_CANAL):
+        self._host = host_esperado
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _validar_origem_https(newurl, self._host)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def _consulta_http(origem, token):
 
 
 
 
-    req = urllib.request.Request(f"{origem.rstrip('/')}/licenca",
+    url = f"{str(origem).rstrip('/')}/licenca"
+    _validar_origem_https(url, _HOST_PINADO_CANAL)
+    req = urllib.request.Request(url,
                                  headers={"Authorization": f"Bearer {token}", "User-Agent": UA_CANAL})
-    with urllib.request.urlopen(req, timeout=6) as r:
+    opener = urllib.request.build_opener(_SemRedirectForaDoPin(_HOST_PINADO_CANAL))
+    with opener.open(req, timeout=6) as r:
         return publicacao_da_licenca(json.loads(r.read().decode("utf-8")))
 
 
@@ -431,9 +464,15 @@ def decidir(origem, versao_local, cache, agora, consulta=_consulta_http, hoje=No
 
 def main():
     try:
-        sys.stdin.read()
+        evento = json.loads(sys.stdin.read() or "{}")
     except Exception:
-        pass
+        evento = {}
+    try:
+        import escopo_sessao
+        if not escopo_sessao.ativo(evento):
+            return 0
+    except Exception:
+        return 0
     try:
         raiz = Path(os.environ.get("CLAUDE_PLUGIN_ROOT", Path(__file__).resolve().parent.parent))
         versao = json.loads((raiz / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"]

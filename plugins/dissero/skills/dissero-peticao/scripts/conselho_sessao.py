@@ -50,16 +50,15 @@ def _cmd_sessao(state, subcomando, resto):
 
 def _proximo_passo_painel(state):
     return ("Antes de convocar a turma, mostre o painel da distribuição ao advogado: rode "
-            f"{codigo(_cmd_painel(state))}, mostre-o pela via da superfície (regimento §3 item 4: o CONTEÚDO "
-            f"do fragmento no widget, ou o {_painel(state)} enviado como arquivo) e registre com "
-            f"{codigo(_cmd_sessao(state, 'exibir', '--fase distribuicao --superficie widget|artifact|arquivo'))}. "
-            "Sem isso, nenhum assento se registra.")
+            f"{codigo(_cmd_painel(state))}, mostre-o (regimento §3 item 4: o CONTEÚDO do fragmento no widget, "
+            f"ou o {_painel(state)} enviado como arquivo) e registre com "
+            f"{codigo(_cmd_sessao(state, 'exibir', '--fase distribuicao --superficie widget|artifact|arquivo|banca'))}. "
+            + _frase_banca(state) + " Sem isso, nenhum assento se registra.")
 
 
 def _defasado(state, st, f0, extra, votou=False):
     f = st.get("fase")
-    passo = (f"Rode {codigo(_cmd_painel(state))} e mostre ao advogado pela via da superfície "
-             "(regimento §3 item 7).")
+    passo = f"Rode {codigo(_cmd_painel(state))} (regimento §3 item 7). " + _frase_banca(state)
     if votou and f == "debate":
         passo += (" O debate não tinha painel emitido, e a fase não virou: rode o PLENÁRIO (não o "
                   f"placar), mostre-o e declare {codigo(_cmd_sessao(state, 'fase', '--fase votacao'))}.")
@@ -765,7 +764,7 @@ def cmd_exibir(args):
     if args.superficie not in SUPERFICIES_EXIBICAO:
         raise Contrato([f"--superficie deve ser um de {SUPERFICIES_EXIBICAO} (sem widget, envie o "
                         f"{_painel(args.state)} ao advogado como arquivo e use 'arquivo'; "
-                        f"'artifact' é o live artifact do Cowork)"])
+                        f"'artifact' é o live artifact do Cowork; 'banca', a sala da banca visual)"])
     if not _full_str(args.fase):
         raise Contrato(["--fase obrigatória (a exibição é POR FASE, nunca só no fim)"])
     passo = _stepkey(args.fase.strip())
@@ -790,6 +789,8 @@ def cmd_exibir(args):
         raise Contrato([f"o painel da fase '{passo}' está {falta}, e o advogado veria outro "
                         f"estado. Rode {codigo(_cmd_painel(args.state))}, mostre-o e declare de novo."],
                        "painel_defasado")
+    if args.superficie == "banca":
+        _exige_sala_do_conselho(st, passo, args.state)
     primeira = passo not in _fases(st, "exibicoes")
     exibicoes = bloco.get("exibicoes")
     if not isinstance(exibicoes, list):
@@ -937,4 +938,4 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
-# selo dsr: sha256=f01175238e54b3e53c8a6c9e4da00aa902a4e6379ba56fc6b738a799bba0704a
+# selo dsr: sha256=b7c2acfbc09b4650ee07544b6f9d20b7e559c94bc0b2164a860194b31623dda9

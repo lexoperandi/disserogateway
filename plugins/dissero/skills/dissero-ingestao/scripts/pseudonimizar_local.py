@@ -80,11 +80,18 @@ def capacidade_ligada(ambiente=None):
 
 
 _ESP = r"(?:\r\n|\s)"
-_SEP = r"(?:(?:\.|" + _ESP + r")" + _ESP + r"?)?"
-_SEP_DV = r"(?:(?:-|" + _ESP + r")" + _ESP + r"?)?"
+_SEP = r"(?:" + _ESP + r"?\." + _ESP + r"?|" + _ESP + r"){0,1}"
+_SEP_DV = r"(?:" + _ESP + r"?-" + _ESP + r"?|" + _ESP + r"){0,1}"
 CPF_RX = re.compile(r"(?<!\d)\d{3}" + _SEP + r"\d{3}" + _SEP + r"\d{3}" + _SEP_DV + r"\d{2}(?!\d)")
 CNPJ_RX = re.compile(r"(?<!\d)\d{2}" + _SEP + r"\d{3}" + _SEP + r"\d{3}(?:(?:/|" + _ESP + r")" + _ESP
                      + r"?)?\d{4}" + _SEP_DV + r"\d{2}(?!\d)")
+
+
+
+_ALFA = r"[0-9A-Za-z]"
+CNPJ_ALFA_RX = re.compile(
+    r"(?<![^\W_])" + _ALFA + r"{2}(?:" + _ESP + r"?\." + _ESP + r"?)?" + _ALFA + r"{3}(?:" + _ESP + r"?\." + _ESP + r"?)?"
+    + _ALFA + r"{3}(?:" + _ESP + r"?/" + _ESP + r"?)?" + _ALFA + r"{4}(?:" + _ESP + r"?-" + _ESP + r"?)?\d{2}(?![^\W_])")
 PIS_RX = re.compile(r"(?<!\d)\d{3}" + _SEP + r"\d{5}" + _SEP + r"\d{2}" + _SEP_DV + r"\d(?!\d)")
 
 
@@ -103,7 +110,7 @@ _CONSELHOS = r"CRC|CRM|CREA|CRO|CRP|CRF|CRMV|CRN|CRA|CAU|COREN|CREFITO|CRESS|CRB
 REGISTRO_PROF_RX = re.compile(
     r"\b(?:" + _CONSELHOS + r")(?:\s*[/\-]\s*[A-Z]{2}\b)?\s*(?:,?\s*(?:sob\s+(?:o\s+)?)?n\s*[º°o.]\s*\.?\s*)?"
     r"(?P<v>(?:\d?[A-Z]{2})?\d{1,3}(?:\.\d{3})+(?:\s*/\s*[A-Z](?:-\d)?)?|(?:\d?[A-Z]{2})?\d{3,9}(?:\s*/\s*[A-Z](?:-\d)?)?)"
-    r"(?![\w.])")
+    r"(?!\w|\.\w)")
 
 
 
@@ -112,14 +119,15 @@ REGISTRO_PROF_RX = re.compile(
 
 EMAIL_RX = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b")
 TELEFONE_RX = re.compile(
-    r"(?<![\d.\-/])(?:\+?55[\s.\-]?)?(?:\(\d{2}\)(?:\r\n|\s)?|\b\d{2}(?:\r\n|[\s.\-]))(?P<v9>9?\d{4})"
-    r"(?:\r\n|[\s.\-])?\d{4}(?![\d\-/])")
+    r"(?<![\d.\-/])(?:\+55[\s.\-]?\d{2}[\s.\-]?(?:9[\s.]?)?\d{4}[\s.\-]?\d{4}(?![\d\-/])"
+    r"|(?:\+?55[\s.\-]?)?(?:\(\d{2}\)(?:\r\n|\s)?|\b\d{2}(?:\r\n|[\s.\-]))(?P<v9>(?:9[\s.\-]?)?\d{4})"
+    r"(?:\r\n|[\s.\-])?\d{4}(?![\d\-/]))")
 _ANCORA_TELEFONE = re.compile(r"(?:tel(?:efone)?|cel(?:ular)?|fone|whatsapp|contato)\b\.?\s*[:\-]?\s*$", re.I)
 CEP_RX = re.compile(r"(?<![\d\-])\d{5}-\d{3}(?![\d\-])")
 CEP_ANCORADO_RX = re.compile(r"\bCEP\b\.?[:\s]*(?P<v>\d{5}\.?\d{3})(?![\d\-])", re.I)
 RG_RX = re.compile(
     r"\b(?:RG|R\.G\.|identidade|carteira\s+de\s+identidade|c[eé]dula\s+de\s+identidade)\b\.?"
-    r"\s*(?:n[º°.o]?\s*)?[:\s]*(?P<v>\d{1,2}\.?\d{3}\.?\d{3}-?[\dXx])(?![\dXx])", re.I)
+    r"\s*(?:n[º°.o]?\s*)?[:\s]*(?P<v>\d{1,4}\.?\d{3}\.?\d{3}-?[\dXx]|\d{1,2}\.\d{3}\.\d{3})(?![\dXx]|[.\-]\d)", re.I)
 
 
 
@@ -166,11 +174,102 @@ ENDERECO_RX = re.compile(
 
 
 def _telefone_ok(texto, m):
-    'Telefone e o padrao mais parecido com outros numeros: exige DDD entre parenteses OU'
+    'Telefone e o padrao mais parecido com outros numeros: exige DDD entre parenteses, o'
 
-    if m.group(0).lstrip("+5 ").startswith("("):
+    if m.group(0).startswith("+55") or m.group(0).lstrip("+5 ").startswith("("):
         return True
     return bool(_ANCORA_TELEFONE.search(texto[max(0, m.start() - 24):m.start()]))
+
+
+
+
+
+
+_NUMERO_DE = r"\s*[:\-–]?\s*(?:(?:sob\s+(?:o\s+)?)?(?:n\s*[º°o.]+|n[úu]mero)\s*)?[:\-–]?\s*"
+CNH_RX = re.compile(r"\b(?:CNH|carteira\s+(?:nacional\s+)?de\s+habilita[çc][ãa]o)\b" + _NUMERO_DE + r"(?P<v>\d{9,11})(?!\d)", re.I)
+TITULO_ELEITOR_RX = re.compile(
+    r"\b(?:t[íi]tulo\s+(?:de\s+eleitora?|eleitoral)|inscri[çc][ãa]o\s+eleitoral)\b" + _NUMERO_DE
+    + r"(?P<v>\d{4}[\s.]?\d{4}[\s.]?\d{4})(?!\d)", re.I)
+CTPS_RX = re.compile(
+    r"\b(?:CTPS|carteira\s+de\s+trabalho(?:\s+e\s+previd[êe]ncia\s+social)?)\b" + _NUMERO_DE
+    + r"(?P<v>(?!(?:19|20)\d{2}\b)(?:\d{1,3}(?:\.\d{3})+|\d{4,8})(?!\d)"
+    r"(?:\s*[,/\-–]?\s*s[ée]rie\s*(?:n\s*[º°o.]+\s*)?\d{2,5}(?!\d)(?:[\-/](?-i:[A-Z]{2})\b)?)?)", re.I)
+CARTAO_SUS_RX = re.compile(
+    r"\b(?:CNS|cart[ãa]o\s+(?:nacional\s+d[ea]\s+sa[úu]de|(?:do\s+)?SUS))\b" + _NUMERO_DE
+    + r"(?P<v>\d{3}[\s.]?\d{4}[\s.]?\d{4}[\s.]?\d{4})(?!\d)", re.I)
+PASSAPORTE_RX = re.compile(
+    r"\bpassaporte\b(?:\s+[a-zà-ÿ]{4,15})?" + _NUMERO_DE + r"(?P<v>(?-i:[A-Z]{0,3})[\s\-]?\d{5,9})(?![\w])", re.I)
+RENAVAM_RX = re.compile(r"\bRENAVAM\b" + _NUMERO_DE + r"(?P<v>\d{8,10}-?\d)(?!\d)", re.I)
+INSCRICAO_ESTADUAL_RX = re.compile(
+    r"\b(?:inscri[çc][ãa]o\s+estadual|insc(?:r)?\.\s*est(?:\.|adual))" + _NUMERO_DE + r"(?P<v>\d[\d.\-/]{6,16}\d)(?!\d)", re.I)
+PLACA_RX = re.compile(r"(?<![\w\-/])[A-Z]{3}(?P<sep>[\s\-]?)\d[A-Z\d]\d{2}(?![\w\-/])")
+_ANCORA_PLACA = re.compile(r"\bplacas?\b", re.I)
+_ANCORA_VEICULO = re.compile(r"\b(?:ve[íi]culos?|autom[óo]ve(?:l|is)|motocicletas?|motos?|carros?|caminh(?:ão|ões|onete))\b", re.I)
+_SIGLA_QUE_NAO_E_PLACA = frozenset(("ART", "LEI", "INC", "RES", "CEP", "DOC", "FLS", "PAG", "ANO", "CDC", "CPC", "CTB", "CLT"))
+CHAVE_PIX_RX = re.compile(r"(?<![\w\-])[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![\w\-])", re.I)
+_ANCORA_PIX = re.compile(r"\bpix\b", re.I)
+BOLETO_RX = re.compile(
+    r"(?<!\d)\d{5}\.?\d{5}" + _ESP + r"?\d{5}\.?\d{6}" + _ESP + r"?\d{5}\.?\d{6}" + _ESP + r"?\d" + _ESP + r"?\d{14}(?!\d)")
+
+BENEFICIO_RX = re.compile(
+    r"\b(?:(?-i:NB)|benef[íi]cio(?:\s+[a-zà-ÿ\-]+){0,3}?)" + _NUMERO_DE
+    + r"(?P<v>(?:\d{2}\s?/\s?)?(?:\d{3}\.\d{3}\.\d{3}\s?-?\s?\d|\d{9}-?\d))(?![\d\-/]|\.\d)", re.I)
+MATRICULA_RX = re.compile(
+    r"\bmatr[íi]cula(?:\s+[a-zà-ÿ]+){0,2}?" + _NUMERO_DE
+    + r"(?P<v>(?!(?:19|20)\d{2}\b)(?:\d{1,3}(?:\.\d{3})+|\d{4,10})(?:-[\dXx])?)(?![\d\-/]|\.\d)", re.I)
+
+_DE_IMOVEL_RX = re.compile(r"im[óo]ve(?:l|is)|registro\s+geral\s+de|\bC?RI\b|\bRGI\b|cart[óo]rio|of[íi]cio|\blotes?\b|terreno|\bgleba", re.I)
+CERTIDAO_RX = re.compile(
+    r"(?<!\d)\d{6}[\s.]?\d{2}[\s.]?\d{2}[\s.]?\d{4}[\s.]?\d[\s.]?\d{5}[\s.]?\d{3}[\s.]?\d{7}[\s.\-]?\d{2}(?!\d)")
+SENHA_RX = re.compile(
+    r"\bsenhas?\b(?:[ \t]+[^\s:=]+){0,5}?[ \t]*(?:[:=]|\b[ée]\b)[ \t]*[\"'«“]?(?P<v>(?=[^\s\"'»”]*[\d@#$%&*!_+])[^\s\"'»”]{3,39}[^\s\"'»”.,;)])", re.I)
+RG_ORGAO_RX = re.compile(
+    r"(?<![\d.\-/])(?P<v>\d{1,4}(?:\.\d{3}){2}(?:-[\dXx])?|\d{5,12}(?:-?[\dXx])?)\s*[,\-–/]?\s*"
+    r"(?:SSP|SSPDS|SDS|SESP|SJS|IFP|DETRAN|PC)\s*[\-/]?\s*[A-Z]{2}\b")
+
+
+def _placa_ok(texto, m):
+    antes = texto[max(texto.rfind("\n", 0, m.start()) + 1, m.start() - 60):m.start()]
+    if m.group(0)[:3] in _SIGLA_QUE_NAO_E_PLACA:
+        return False
+    return bool(_ANCORA_PLACA.search(antes) or (m.group("sep").strip() == m.group("sep") and _ANCORA_VEICULO.search(antes)))
+
+
+def _pix_ok(texto, m):
+    return bool(_ANCORA_PIX.search(texto[max(0, m.start() - 60):m.start()]))
+
+
+AVISO_SENHA = ("SENHA_NO_DOCUMENTO: o documento traz senha de acesso. Ela foi mascarada no texto lido, mas continua no "
+               "arquivo original. Convém trocar a senha e não guardá-la nos documentos do caso.")
+
+
+def _matricula_ok(texto, m):
+    linha = texto[max(texto.rfind("\n", 0, m.start()) + 1, m.start() - 80):m.end() + 80].split("\n", 1)[0]
+    return not _DE_IMOVEL_RX.search(linha)
+
+
+PADROES_DOCUMENTO = (
+    ("DOC_PESSOAL", BENEFICIO_RX, 0.85, None),
+    ("DOC_PESSOAL", MATRICULA_RX, 0.8, _matricula_ok),
+    ("DOC_PESSOAL", CERTIDAO_RX, 0.85, None),
+    ("DOC_PESSOAL", SENHA_RX, 0.8, None),
+    ("DOC_PESSOAL", CNH_RX, 0.85, None),
+    ("DOC_PESSOAL", TITULO_ELEITOR_RX, 0.85, None),
+    ("DOC_PESSOAL", CTPS_RX, 0.85, None),
+    ("DOC_PESSOAL", CARTAO_SUS_RX, 0.85, None),
+    ("DOC_PESSOAL", PASSAPORTE_RX, 0.85, None),
+    ("DOC_PESSOAL", RENAVAM_RX, 0.85, None),
+    ("DOC_PESSOAL", INSCRICAO_ESTADUAL_RX, 0.85, None),
+    ("DOC_PESSOAL", PLACA_RX, 0.8, _placa_ok),
+    ("CONTA", CHAVE_PIX_RX, 0.85, _pix_ok),
+    ("CONTA", BOLETO_RX, 0.85, None),
+    ("RG", RG_ORGAO_RX, 0.85, None),
+)
+
+
+def achados_documento(texto):
+    """[match] dos documentos acima que passam na condição: o semáforo conta por aqui."""
+    return [m for _t, rx, _c, cond in PADROES_DOCUMENTO for m in rx.finditer(texto or "") if cond is None or cond(texto, m)]
 
 
 
@@ -184,11 +283,11 @@ PADROES = (
     ("DATA_NASC", DATA_NASC_RX, 0.85, None),
     ("ENDERECO", ENDERECO_RX, 0.8, None),
     ("REGISTRO", REGISTRO_PROF_RX, 0.85, None),
-)
+) + PADROES_DOCUMENTO
 
 
 TIPOS = ("CPF", "CNPJ", "PIS", "CNJ", "OAB", "PESSOA", "LOCAL",
-         "EMAIL", "TELEFONE", "CEP", "RG", "ENDERECO", "CONTA", "DATA_NASC", "REGISTRO")
+         "EMAIL", "TELEFONE", "CEP", "RG", "ENDERECO", "CONTA", "DATA_NASC", "REGISTRO", "DOC_PESSOAL")
 ESTRATEGIAS = ("marcador", "parcial", "total")
 
 
@@ -216,20 +315,40 @@ def validar_cpf(valor):
     return True
 
 
+def _alfanumericos(valor):
+    return re.sub(r"[^0-9A-Z]", "", str(valor or "").upper())
+
+
 def validar_cnpj(valor):
-    d = _digitos(valor)
-    if len(d) != 14 or len(set(d)) == 1:
+    'CNPJ numérico ou alfanumérico. Cada caractere vale o código ASCII menos 48 (0-9 = 0 a 9, A = 17 … Z = 42), e o'
+
+    d = _alfanumericos(valor)
+    if not re.fullmatch(r"[0-9A-Z]{12}[0-9]{2}", d) or len(set(d)) == 1:
         return False
     pesos = ((5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2),
              (6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2))
     base = d[:12]
     for i, ps in enumerate(pesos):
-        soma = sum(int(x) * p for x, p in zip(base, ps))
+        soma = sum((ord(x) - 48) * p for x, p in zip(base, ps))
         dv = 0 if soma % 11 < 2 else 11 - soma % 11
         if dv != int(d[12 + i]):
             return False
         base += str(dv)
     return True
+
+
+def achados_cnpj_alfanumerico(texto):
+    '[(match, dígito confere)] dos CNPJ com letra. Pontuado (dois separadores ou mais) vale mesmo com o dígito errado,'
+
+    saida = []
+    for m in CNPJ_ALFA_RX.finditer(texto or ""):
+        bruto = m.group(0)
+        if _alfanumericos(bruto).isdigit():
+            continue
+        confere = validar_cnpj(bruto) and (_formatado(bruto) or bruto == bruto.upper())
+        if confere or _formatado(bruto):
+            saida.append((m, confere))
+    return saida
 
 
 def validar_pis(valor):
@@ -367,8 +486,11 @@ NAO_COBERTO = (
     "registro, [REGISTRO_n]",
     "cidade e topônimo, salvo ocorrência LOCAL marcada em --ner-json com --mascarar-locais",
     "RG, conta bancária e data de nascimento SEM palavra-âncora (RG, identidade, agência, conta, c/c, "
-    "nascido em): o número nu não se distingue de outro número",
-    "telefone sem DDD entre parênteses e sem palavra-âncora (tel., celular, fone, contato)",
+    "nascido em; no RG vale também o órgão expedidor depois do número): o número nu não se distingue de outro número",
+    "CNH, título de eleitor, CTPS, cartão do SUS, passaporte, RENAVAM e inscrição estadual SEM o rótulo antes do "
+    "número (o mesmo vale para o número do benefício e a matrícula de servidor), matrícula de imóvel, que fica de "
+    "propósito, CID e outros dados de saúde, que a peça precisa, placa sem 'placa' nem veículo na mesma linha, e chave aleatória sem 'Pix' antes",
+    "telefone sem DDD entre parênteses, sem o +55 e sem palavra-âncora (tel., celular, fone, contato)",
     "endereço sem logradouro reconhecível (Rua, Av., Travessa…) seguido de número ou s/n",
     "identificador com DÍGITO partido no meio de um grupo pela quebra de linha (separador na "
     "quebra é aceito; dígito na linha seguinte não é reconstituído)",
@@ -562,6 +684,11 @@ def _candidatos_deterministicos(texto, digito_invalido=None,
                 saida.append({"inicio": m.start(), "fim": m.end(), "tipo": tipo,
                               "valor": bruto, "confianca": 0.5,
                               "origem": "deterministica_digito_invalido"})
+    for m, confere in achados_cnpj_alfanumerico(texto):
+        if confere or digito_invalido:
+            saida.append({"inicio": m.start(), "fim": m.end(), "tipo": "CNPJ", "valor": m.group(0),
+                          "confianca": 1.0 if confere else 0.5,
+                          "origem": "deterministica" if confere else "deterministica_digito_invalido"})
 
     for tipo, rx, conf, cond in PADROES:
         for m in rx.finditer(texto or ""):
@@ -576,6 +703,11 @@ def _candidatos_deterministicos(texto, digito_invalido=None,
                 continue
             saida.append({"inicio": ini, "fim": fim, "tipo": tipo, "valor": valor,
                           "confianca": conf, "origem": "deterministica_padrao"})
+
+    docs = [(x["inicio"], x["fim"]) for x in saida if x["tipo"] == "DOC_PESSOAL"]
+    if docs:
+        saida = [x for x in saida if x["tipo"] not in ("CPF", "PIS", "CNPJ")
+                 or not any(i <= x["inicio"] and x["fim"] <= f for i, f in docs)]
     return saida
 
 
@@ -694,7 +826,10 @@ _PJ_RX = re.compile(
     r"partido|empresa|grupo|rede|loja|supermercado|farm[áa]cia|posto|distribuidora|atacad[aã]o)\b", re.I)
 
 _CONECTIVO = r"(?:d[aeo]s?|e|y|von|van|del|della|di|du|le|la)"
-_PAL_NOME = r"(?:[A-ZÀ-Ý][a-zà-ÿ]{1,}|[A-ZÀ-Ý]{2,})"
+_APOSTROFO = "['’]"
+_PAL_SIMPLES = r"(?:[A-ZÀ-Ý][a-zà-ÿ]{1,}|[A-ZÀ-Ý]{2,})"
+
+_PAL_NOME = (r"(?:(?:[A-ZÀ-Ýdl]" + _APOSTROFO + r")?" + _PAL_SIMPLES + r"(?:" + _APOSTROFO + _PAL_SIMPLES + r")*)")
 NOME_RX = r"(?P<nome>" + _PAL_NOME + r"(?:[ \t]+(?:" + _CONECTIVO + r"[ \t]+)?" + _PAL_NOME + r"){1,6})"
 
 
@@ -708,16 +843,59 @@ ROTULADO_RX = re.compile(
 
 
 
-QUALIFICADO_RX = re.compile(
-    NOME_RX + _ENFASE + r"(?:\s*,\s*(?:(?:j[áa]\s+)?qualificad[oa]|brasileir[oa]|portugu[eê]s|estrangeir[oa]|"
+_QUALIFICACAO = (r"(?:\s*,\s*(?:(?:j[áa]\s+)?qualificad[oa]|brasileir[oa]|portugu[eê]s|estrangeir[oa]|"
     r"nacionalidade|natural\s+de|maior|menor|capaz|solteir[oa]|casad[oa]|divorciad[oa]|vi[úu]v[oa]|separad[oa]|"
     r"portador|inscrit[oa]\s+n[oa]\s+CPF|CPF|RG|nascid[oa]\s+em|residente|domiciliad[oa]|"
     r"aposentad[oa]|desempregad[oa]|autônom[oa]|autonom[oa]|" + _CONSELHOS + r")|\s*\(\s*CPF)\b")
+QUALIFICADO_RX = re.compile(NOME_RX + _ENFASE + _QUALIFICACAO)
 
 
 
 TESTEMUNHA_PROSA_RX = re.compile(
     r"(?<![\wÀ-ÿ])(?i:testemunhas?)(?:\s+(?:d[oa]s?)\s+[a-zà-ÿ]+)?\s*,?\s*" + _ENFASE + NOME_RX)
+
+
+
+_ROTULOS_CONTRATO = (
+    r"(?:sub)?locador(?:a|es|as)?", r"(?:sub)?locat[áa]ri[oa]s?", r"contratantes?", r"contratad[oa]s?",
+    r"(?:promitentes?\s+)?(?:comprador|vendedor)(?:a|es|as)?", r"promiss[áa]ri[oa]s?(?:\s+comprador(?:a|es|as)?)?", r"cedentes?",
+    r"cession[áa]ri[oa]s?", r"fiador(?:a|es|as)?", r"avalistas?", r"credor(?:a|es|as)?", r"devedor(?:a|es|as)?",
+    r"outorgantes?", r"mandantes?", r"doador(?:a|es|as)?", r"donat[áa]ri[oa]s?", r"comodantes?", r"comodat[áa]ri[oa]s?",
+    r"empregador(?:a|es|as)?", r"empregad[oa]s?", r"(?:interveniente\s+)?anuentes?", r"intervenientes?",
+    r"benefici[áa]ri[oa]s?", r"titular(?:es)?", r"c[ôo]njuges?", r"companheir[oa]s?", r"genitor(?:a|es|as)?",
+    r"nome\s+(?:d[ao]\s+(?:m[ãa]e|pai|c[ôo]njuge|cliente|segurad[oa]|paciente)|completo|social)", r"m[ãa]e", r"pai",
+    r"representante\s+legal",
+)
+_ANTES_DE_CARGO = (r"(?!(?i:" + "|".join(_ROTULOS_FORA) + r"|presidente|vice|diretor[a]?|secret[áa]ri[oa]|governador[a]?|prefeit[oa]|"
+                   r"delegad[oa]|chefe|gerente|s[íi]ndic[oa]|vereador[a]?|deputad[oa]|senador[a]?|tabeli[ãa]o?|administrador[a]?)(?![\wÀ-ÿ]))")
+
+_OAB_DEPOIS_RX = re.compile(r"\s*[,(][^.\n]{0,60}(?:\bOAB\b|\badvogad)", re.I)
+CONTRATO_RX = re.compile(
+    r"(?<![\wÀ-ÿ])(?i:" + "|".join(_ROTULOS_CONTRATO) + r")\s*(?:\([^)\n]{0,30}\))?\s*(?:\*\*|__)?\s*:[ \t]*" + _ENFASE
+    + _ANTES_DE_CARGO + NOME_RX)
+TRATAMENTO_RX = re.compile(
+    r"(?<![\wÀ-ÿ])(?<![Ee]xm[oa]\. )(?<![Ee]xm[oa] )(?<!EXM[OA]\. )(?<![íÍ]ssim[oa] )(?<!ÍSSIM[OA] )"
+    r"(?:(?:[Ss]r(?:s|as?|ta)?|SR[AS]?)\.?|[Ss]enhor(?:a|es|as|ita)?|SENHORA?)[ \t]+" + _ENFASE + _ANTES_DE_CARGO + NOME_RX)
+REPRESENTACAO_RX = re.compile(
+    r"\b[Rr]epresentad[oa]s?(?:,?\s+neste\s+ato,?)?\s+(?:por|pel[oa]s?)\s+"
+    r"(?:(?!advogad|procurador|defensor|promotor|patron|causíd)[a-zà-ÿ\-]+[ \t]*,?[ \t]+){0,6}" + _ENFASE + _ANTES_DE_CARGO + NOME_RX)
+_PATRONO_ANTES_RX = re.compile(r"\b(?:advogad|procurador|defensor|patron)[a-zà-ÿ]*[ \t]*,?[ \t]*$", re.I)
+
+
+
+
+_QUEBRA = r"[ \t]*\r?\n[ \t]*"
+_QUEBRA_OU_ESPACO = r"(?:[ \t]+|" + _QUEBRA + r")"
+_JUNTA = r"[ \t]+(?:" + _CONECTIVO + r"[ \t]+)?"
+_CONECTIVO_CX = r"(?:" + _CONECTIVO + r"|D[AEO]S?|E)"
+NOME_QUEBRADO_RX = re.compile(
+    r"(?<![\wÀ-ÿ'’])(?P<nome>(?P<a>" + _PAL_NOME + r"(?:" + _JUNTA + _PAL_NOME + r"){0,5})(?P<con>[ \t]+" + _CONECTIVO_CX + r")?"
+    + _QUEBRA + r"(?:" + _CONECTIVO_CX + r"[ \t]+)?(?P<b>" + _PAL_NOME + r"(?:" + _JUNTA + _PAL_NOME + r"){0,4}))(?![\wÀ-ÿ'’])"
+    r"(?:(?P<qualif>" + _ENFASE + _QUALIFICACAO + r")|(?P<fecho>[.;)])|)")
+_ANCORA_DE_PARTE_RX = re.compile(
+    r"(?:(?<![\wÀ-ÿ])(?:" + "|".join(_ROTULOS_PARTE) + r")\s*(?:\([^)]{0,30}\))?\s*[:\-–—]"
+    r"|(?<![\wÀ-ÿ])(?:" + "|".join(_ROTULOS_CONTRATO) + r")\s*:|(?<![\wÀ-ÿ])testemunhas?"
+    r"(?:\s+d[oa]s?\s+[a-zà-ÿ]+)?\s*,?)\s*" + _ENFASE + r"$", re.I)
 
 _QUALIF_ADVOGADO_RX = re.compile(r"\bOAB\b|\badvogad[oa]s?\b|\bprocurador", re.I)
 _ROTULO_FORA_RX = re.compile(r"(?:" + "|".join(_ROTULOS_FORA) + r")\s*[:\-–—]?\s*$", re.I)
@@ -835,6 +1013,50 @@ def _variantes(nome):
     return {x for x in v if len(x) >= 5}
 
 
+def _e_de_advogado(texto, fim):
+    """A formula "Nome, brasileiro, ... OAB" e de ADVOGADO: janela ate o proximo ponto final."""
+    fim_q = texto.find(".", fim)
+    return bool(_QUALIF_ADVOGADO_RX.search(texto[fim:(fim_q if 0 < fim_q - fim <= 260 else fim + 260)]))
+
+
+def _parece_titulo(palavras):
+    'Título ou expressão jurídica, e não nome: abre com palavra do vocabulário, ou tem duas dela. Uma só, no meio, pode'
+
+    do_vocabulario = [p in _VOCABULARIO_CAIXA_ALTA for p in palavras if p not in _CONECTIVOS_DE_NOME]
+    return bool(do_vocabulario) and (do_vocabulario[0] or sum(do_vocabulario) > 1)
+
+
+def _nomes_quebrados(texto, negados, teto):
+    """[(nome, inicio, fim)] dos nomes que passam de uma linha para a outra, com indício de continuação."""
+    achados, pos = [], 0
+    while True:
+        m = NOME_QUEBRADO_RX.search(texto, pos)
+        if not m:
+            return achados
+        pos = m.end("a")
+        ini = m.start("nome")
+        antes = texto[texto.rfind("\n", 0, ini) + 1:ini]
+        ancora = _ANCORA_DE_PARTE_RX.search(antes)
+        pendente = m.group("con") or _norm(m.group("a").split()[-1]) in _CONECTIVOS_DE_NOME
+        if not (m.group("qualif") or (ancora and (pendente or m.group("fecho")))):
+            continue
+
+        if not (re.search(r"[a-zà-ÿ]", antes) or ":" in antes):
+            continue
+        palavras = [_sem_acento(_norm(p)) for p in re.findall(r"[^\s]+", m.group("nome"))]
+        lugares = {_sem_acento(x) for x in _PREFIXO_DE_LUGAR}
+        segunda = _sem_acento(_norm(m.group("b").split()[0]))
+        if palavras[0] in lugares or segunda in lugares or _parece_titulo(palavras) \
+                or _ROTULO_INTEIRO_RX.fullmatch(segunda):
+            continue
+        if m.group("qualif") and _e_de_advogado(texto, m.end()):
+            continue
+        achado = _nome_da_captura(m.group("nome"), texto, ini, negados, teto)
+        if achado and "\n" in achado[0]:
+            achados.append(achado)
+            pos = achado[2]
+
+
 def _candidatos_heuristica_nome(texto, deny):
     """Nomes de PARTE e TESTEMUNHA achados por rotulo ou qualificacao, propagados por busca exata."""
     if not _heuristica_nome_ligada() or not texto:
@@ -842,20 +1064,38 @@ def _candidatos_heuristica_nome(texto, deny):
     negados = deny.get("*", set()) | deny.get("PESSOA", set())
     teto = max((t.count(" ") + 1 for t in negados), default=0)
     achados = {}
-    for m in ROTULADO_RX.finditer(texto):
-        achado = _nome_da_captura(m.group("nome"), texto, m.start("nome"), negados, teto)
-        if achado:
-            achados.setdefault(_norm(achado[0]), achado)
-    for m in QUALIFICADO_RX.finditer(texto):
+    quebrados = _nomes_quebrados(texto, negados, teto)
+    for achado in quebrados:
+        achados.setdefault(_norm(achado[0]), achado)
 
-        fim_q = texto.find(".", m.end())
-        janela = texto[m.end():(fim_q if 0 < fim_q - m.end() <= 260 else m.end() + 260)]
-        if _QUALIF_ADVOGADO_RX.search(janela):
+    def _parte_de_quebrado(m):
+        return any(m.start("nome") < f and i < m.end("nome") for _n, i, f in quebrados)
+
+    for m in ROTULADO_RX.finditer(texto):
+        if _parte_de_quebrado(m):
             continue
         achado = _nome_da_captura(m.group("nome"), texto, m.start("nome"), negados, teto)
         if achado:
             achados.setdefault(_norm(achado[0]), achado)
+    for m in QUALIFICADO_RX.finditer(texto):
+        if _parte_de_quebrado(m) or _e_de_advogado(texto, m.end()):
+            continue
+        achado = _nome_da_captura(m.group("nome"), texto, m.start("nome"), negados, teto)
+        if achado:
+            achados.setdefault(_norm(achado[0]), achado)
+    for rx in (CONTRATO_RX, TRATAMENTO_RX, REPRESENTACAO_RX):
+        for m in rx.finditer(texto):
+            if _parte_de_quebrado(m) or _OAB_DEPOIS_RX.match(texto, m.end()) or _PATRONO_ANTES_RX.search(texto[max(0, m.start() - 30):m.start()]):
+                continue
+            palavras = [_sem_acento(_norm(p)) for p in m.group("nome").split()]
+            if _parece_titulo(palavras):
+                continue
+            achado = _nome_da_captura(m.group("nome"), texto, m.start("nome"), negados, teto)
+            if achado:
+                achados.setdefault(_norm(achado[0]), achado)
     for m in TESTEMUNHA_PROSA_RX.finditer(texto):
+        if _parte_de_quebrado(m):
+            continue
 
 
         nome, ini_nome = m.group("nome"), m.start("nome")
@@ -874,8 +1114,10 @@ def _candidatos_heuristica_nome(texto, deny):
     for chave_norm, (nome, ini, fim) in achados.items():
         chave = ("PESSOA", chave_norm)
         vistos = set()
-        for var in _variantes(nome):
-            for mm in re.finditer(r"(?<![^\W_])" + re.escape(var) + r"(?![^\W_])", texto):
+        inteiro = " ".join(nome.split())
+        for var in _variantes(inteiro):
+            rx_var = _QUEBRA_OU_ESPACO.join(re.sub(_APOSTROFO, lambda _m: _APOSTROFO, re.escape(p)) for p in var.split())
+            for mm in re.finditer(r"(?<![^\W_])" + rx_var + r"(?![^\W_])", texto):
                 if (mm.start(), mm.end()) in vistos:
                     continue
                 vistos.add((mm.start(), mm.end()))
@@ -884,6 +1126,8 @@ def _candidatos_heuristica_nome(texto, deny):
                               "valor": texto[mm.start():mm.end()], "chave": chave,
                               "confianca": 0.6 if achado else 0.55,
                               "origem": "heuristica_qualificacao" if achado else "heuristica_propagacao"})
+                if "\n" in saida[-1]["valor"]:
+                    saida[-1]["variante_de"] = inteiro
     return saida
 
 
@@ -1171,6 +1415,14 @@ def _zona_de(item, zonas):
 def _chave_de_entidade(tipo, valor):
     """Identidade da entidade, para o rotulo ser estavel entre ocorrencias."""
     texto = str(valor)
+    if tipo == "CNPJ" and re.search(r"[A-Za-z]", texto):
+        return (tipo, _alfanumericos(texto))
+    if tipo == "TELEFONE":
+        so_digitos = re.sub(r"\D", "", texto)
+        if len(so_digitos) >= 12 and so_digitos.startswith("55"):
+            so_digitos = so_digitos[2:]
+        if so_digitos:
+            return (tipo, so_digitos)
     if tipo in ("CPF", "CNPJ", "PIS", "CNJ", "OAB"):
         so_digitos = re.sub(r"\D", "", texto)
         if so_digitos:
@@ -1282,7 +1534,15 @@ def _rx_valor_dobrado(valor):
     palavras = _sem_acento(str(valor).casefold()).split()
     if not palavras:
         return None
-    return re.compile(r"(?<![^\W_])" + r"\s+".join(re.escape(p) for p in palavras) + r"(?![^\W_])")
+    return re.compile(r"(?<![^\W_])" + r"\s+".join(
+        re.sub(_APOSTROFO, lambda _m: _APOSTROFO, re.escape(p)) for p in palavras) + r"(?![^\W_])")
+
+
+def _rx_identificador(tipo, valor):
+    """`_rx_digitos`, salvo no CNPJ com letra, em que contam todos os caracteres."""
+    if tipo == "CNPJ" and re.search(r"[A-Za-z]", str(valor)):
+        return re.compile(r"(?<![^\W_])" + r"(?:\r\n|[\s./\-]){0,3}".join(_alfanumericos(valor)) + r"(?![^\W_])", re.I)
+    return _rx_digitos(valor)
 
 
 def _rx_digitos(valor):
@@ -1291,7 +1551,7 @@ def _rx_digitos(valor):
     d = _digitos(valor)
     if len(d) < MINIMO_DIGITOS_RESIDUO:
         return None
-    return re.compile(r"(?<!\d)" + r"(?:\r\n|[\s./\-]){0,2}".join(d) + r"(?!\d)")
+    return re.compile(r"(?<!\d)" + r"(?:\r\n|[\s./\-]){0,3}".join(d) + r"(?!\d)")
 
 
 def _dentro(ini, fim, trechos):
@@ -1319,7 +1579,7 @@ def _regras_por_valor(mapping, dobrado, origem, sanitizado):
         lista = m.get("_lista_palavras")
         candidatas = [(_rx_valor_dobrado(valor), dobrado, origem, uma_palavra, lista)]
         if tipo in TIPOS_IDENTIFICADOR:
-            candidatas.append((_rx_digitos(valor), sanitizado, None, False, None))
+            candidatas.append((_rx_identificador(tipo, valor), sanitizado, None, False, None))
         for rx, alvo, mapa, curto, palavras_lista in candidatas:
             if rx is None:
                 continue
@@ -1436,8 +1696,9 @@ def _entradas_da_lista(mapping, partes):
 
 
 CODIGO_NOMES_A_REVISAR = "PSEUDONIMIZACAO_COM_NOMES_A_REVISAR"
+_PAL_REVISAO = r"(?:(?:[A-ZÀ-Ýdl]['’])?[A-ZÀ-Ý][a-zà-ÿ'’\-]{1,}(?:(?<=['’])[A-ZÀ-Ý][a-zà-ÿ'’\-]+)?)"
 _NOME_PROPRIO_SEQ = re.compile(
-    r"(?<![\wÀ-ÿ\[])(?:[A-ZÀ-Ý][a-zà-ÿ'’\-]{1,}(?:\s+(?:d[aeo]s?|e)\s+|\s+)){1,5}[A-ZÀ-Ý][a-zà-ÿ'’\-]{1,}(?![\wÀ-ÿ\]])")
+    r"(?<![\wÀ-ÿ\[])(?:" + _PAL_REVISAO + r"(?:\s+(?:d[aeo]s?|e)\s+|\s+)){1,5}" + _PAL_REVISAO + r"(?![\wÀ-ÿ\]])")
 _CARGO_ANTES = re.compile(r"(?:" + "|".join(_ROTULOS_FORA) + r"|sr\.?|sra\.?|senhor[a]?|min\.?|des\.?|rel\.?)"
                           r"[\s:,]*$", re.I)
 _PALAVRAS_DE_PECA = frozenset(_norm(p) for p in (
@@ -1559,6 +1820,24 @@ def _linha_de(texto, pos):
     return texto.count("\n", 0, pos) + 1
 
 
+
+
+
+_PJ_COLADA_RX = re.compile(
+    r"^[ \t]*(?:&|(?:[,\-–][ \t]*)?(?:(?i:ltda|eireli|epp|s[ \t]*/[ \t]*a|s\.[ \t]*a|cia|companhia)\b|(?:ME|SA)\b))")
+_FORO_ANTES_RX = re.compile(r"\b(?:comarcas?|foros?|munic[íi]pios?|cidades?|subse[çc][ãa]o|se[çc][ãa]o)\s+(?:judici[áa]ria\s+)?"
+                            r"d[aeo]s?\s+$", re.I)
+_UF_DEPOIS_RX = re.compile(r"^\s*(?:/|-|–|\()\s*(?:A[CLMP]|BA|CE|DF|ES|GO|M[AGST]|P[ABEIR]|R[JNORS]|S[CEP]|TO)\b")
+
+
+def _razao_social_ou_lugar(texto, ini, fim):
+    depois = texto[fim:fim + 24]
+    seguinte = depois.lstrip(" \t")
+    return bool(_PJ_RX.search(texto[ini:fim]) or _PJ_COLADA_RX.match(depois)
+                or (seguinte[:1].isupper() and _PJ_RX.match(seguinte) and not seguinte.startswith("Me "))
+                or _FORO_ANTES_RX.search(texto[max(0, ini - 40):ini]) or _UF_DEPOIS_RX.match(depois))
+
+
 def _nomes_a_revisar_detalhe(sanitizado, deny, trechos_substituidos=()):
     '{chave: {"nome", "linhas"}} das sequências de nome próprio que sobraram no texto mascarado sem justificativa. Uso'
 
@@ -1590,7 +1869,7 @@ def _nomes_a_revisar_detalhe(sanitizado, deny, trechos_substituidos=()):
             continue
         if _depois_de_cargo(sanitizado, m.start()) or _CARGO_INICIAL_RX.match(m.group(0)):
             continue
-        if _PJ_RX.search(m.group(0) + sanitizado[m.end():m.end() + 14]) \
+        if _razao_social_ou_lugar(sanitizado, m.start(), m.end()) \
                 or _zona_de({"inicio": m.start(), "fim": m.end()}, zonas) \
                 or _OAB_ADIANTE.search(sanitizado[m.end():m.end() + 80]):
             continue
@@ -1626,7 +1905,7 @@ def _nomes_a_revisar_detalhe(sanitizado, deny, trechos_substituidos=()):
             continue
         if _depois_de_cargo(sanitizado, m.start()):
             continue
-        if _PJ_RX.search(m.group(0) + sanitizado[m.end():m.end() + 14]) \
+        if _razao_social_ou_lugar(sanitizado, m.start(), m.end()) \
                 or _zona_de({"inicio": m.start(), "fim": m.end()}, zonas) \
                 or _OAB_ADIANTE.search(sanitizado[m.end():m.end() + 80]):
             continue
@@ -1696,7 +1975,7 @@ def _propagar(texto, candidatos, lista_partes, zonas):
         chave = c.get("chave") or _chave_de_entidade(tipo, valor)
         buscas = []
         if tipo in TIPOS_IDENTIFICADOR:
-            rx = _rx_digitos(valor)
+            rx = _rx_identificador(tipo, valor)
             if rx is not None:
                 buscas.append((rx, texto, None))
         elif tipo in TIPOS_NOME or tipo in ("EMAIL",):
@@ -1912,6 +2191,8 @@ def pseudonimizar_texto(texto, entidades_ner=None, denylist_path=None, sigiloso=
                   "parte ou testemunha, ou marcado em --ner-json. Leia "
                   "`nao_coberto` antes de tratar este texto como despersonalizado, e a "
                   "revisão humana continua obrigatória."),
+
+        "aviso_senha": AVISO_SENHA if SENHA_RX.search(texto) else None,
         "sha256_original": _sha(texto),
         "sha256_sanitizado": _sha(sanitizado),
         "texto_sanitizado": sanitizado,
@@ -2119,13 +2400,32 @@ def artefato_com_valor_na_pasta(saida):
 
 
 
+
+
+
+
 CODIGO_MAPPING_ILEGIVEL = "MAPPING_ILEGIVEL"
 CODIGO_REVERSAO_DIVERGENTE = "REVERSAO_DIVERGENTE"
 CODIGO_REVERSAO_SEM_MARCADOR = "REVERSAO_SEM_MARCADOR"
 CODIGO_MARCADOR_DESCONHECIDO = "MARCADOR_DESCONHECIDO"
 CODIGO_REVERSAO_AO_LADO = "REVERSAO_AO_LADO_DO_DERIVADO"
 CODIGO_REVERSAO_SOBRE_MAPPING = "REVERSAO_SOBRE_O_MAPPING"
+CODIGO_MARCADOR_ALTERADO = "MARCADOR_ALTERADO"
+AVISO_NADA_REVERTIDO = "NENHUM_MARCADOR_REVERTIDO"
 MARCADOR_RX = re.compile(r"\[(?:" + "|".join(TIPOS) + r")_\d+\]")
+_TIPOS_FLEX = "|".join(TIPOS).replace("_", r"[\s_\\\-–—]+")
+_VARIANTE_RX = re.compile(r"\\?\[\s*(?P<t>" + _TIPOS_FLEX + r")[\s_\\\-–—]*(?P<n>\d{1,6})\s*\\?\]", re.I)
+_SEM_COLCHETE_RX = re.compile(r"(?<![^\W_])(?<![/\\\-])(?P<t>" + "|".join(TIPOS).replace("_", r"\\?_")
+                              + r")\\?_(?P<n>\d{1,6})(?![^\W_]|\.\w)", re.I)
+
+
+
+_TIPOS_COMUNS = ("CONTA", "LOCAL", "REGISTRO", "TELEFONE")
+MARCADOR_SOBRA_RX = re.compile(
+    r"\\?\[\s*(?i:" + _TIPOS_FLEX + r")\s*\\?_\s*\d+\s*\\?\]"
+    r"|\\?\[\s*(?:(?i:" + "|".join(t for t in TIPOS if t not in _TIPOS_COMUNS).replace("_", r"[\s_\\\-–—]+") + r")|"
+    + "|".join(_TIPOS_COMUNS) + r")[\s\-–—]*\d{1,2}\s*\\?\]"
+    r"|(?<![^\W_])(?<![/\\\-])(?i:PESSOA|DATA\\?_NASC)\\?_\d+(?![^\W_]|\.\w)")
 
 
 class ReversaoRecusada(ValueError):
@@ -2178,8 +2478,14 @@ def _canonicos(relatorios):
     return {k: v[0] for k, v in canon.items()}
 
 
+def _marcador_canonico(m):
+    tipo = "DATA_NASC" if m.group("t").upper().startswith("DATA") else m.group("t").upper()
+    return f"[{tipo}_{int(m.group('n'))}]"
+
+
 def reverter_texto(texto, relatorio, bases=()):
-    'Devolve {"modo", "texto", "marcadores_revertidos", "identico_ao_original"}.'
+    'Devolve {"modo", "texto", "marcadores_revertidos", "marcadores_alterados_aceitos", "avisos",'
+
 
 
 
@@ -2194,23 +2500,36 @@ def reverter_texto(texto, relatorio, bases=()):
             raise ReversaoRecusada(CODIGO_REVERSAO_DIVERGENTE,
                                    "a reversão não reproduz o original registrado")
         return {"modo": "exato", "texto": original,
-                "marcadores_revertidos": len(relatorio["mapping"]), "identico_ao_original": True}
+                "marcadores_revertidos": len(relatorio["mapping"]), "marcadores_alterados_aceitos": 0,
+                "avisos": [], "identico_ao_original": True}
     if (relatorio.get("estrategia") or "marcador") != "marcador":
         raise ReversaoRecusada(CODIGO_REVERSAO_SEM_MARCADOR,
                                "texto novo só volta de mapping feito com a estratégia marcador")
     canon = _canonicos(relatorios)
-    desconhecidos = sorted({m.group(0) for m in MARCADOR_RX.finditer(texto)} - set(canon))
+    desconhecidos = sorted({m.group(0) for m in _VARIANTE_RX.finditer(texto)
+                            if _marcador_canonico(m) not in canon and MARCADOR_SOBRA_RX.fullmatch(m.group(0))})
     if desconhecidos:
         raise ReversaoRecusada(CODIGO_MARCADOR_DESCONHECIDO,
                                "marcadores sem dono nos mappings: " + ", ".join(desconhecidos))
-    trocas = [0]
+    alterados = sorted({m.group(0) for m in _SEM_COLCHETE_RX.finditer(_VARIANTE_RX.sub(" ", texto))
+                        if _marcador_canonico(m) in canon or MARCADOR_SOBRA_RX.fullmatch(m.group(0))})
+    if alterados:
+        raise ReversaoRecusada(CODIGO_MARCADOR_ALTERADO,
+                               "marcadores fora da forma [TIPO_n], a corrigir na minuta: " + ", ".join(alterados))
+    trocas, aceitos = [0], [0]
 
     def _troca(m):
+        marcador = _marcador_canonico(m)
+        if marcador not in canon:
+            return m.group(0)
         trocas[0] += 1
-        return canon[m.group(0)]
+        aceitos[0] += m.group(0) != marcador
+        return canon[marcador]
 
-    return {"modo": "minuta", "texto": MARCADOR_RX.sub(_troca, texto),
-            "marcadores_revertidos": trocas[0], "identico_ao_original": None}
+    revertido = _VARIANTE_RX.sub(_troca, texto)
+    return {"modo": "minuta", "texto": revertido, "marcadores_revertidos": trocas[0],
+            "marcadores_alterados_aceitos": aceitos[0],
+            "avisos": [] if trocas[0] else [AVISO_NADA_REVERTIDO], "identico_ao_original": None}
 
 
 def validar_autorizacao(caminho, hoje=None):
@@ -2511,6 +2830,7 @@ def main():
                       "total_entidades_distintas": resultado["total_entidades_distintas"],
                       "estrategia": args.estrategia, "ner_fonte": ner_fonte,
                       "revisao": resultado.get("revisao"),
+                      "aviso_senha": resultado["aviso_senha"],
                       "partes_informadas": resultado["partes_informadas"],
                       "partes_sem_ocorrencia": resultado["partes_sem_ocorrencia"],
                       "nao_coberto": resultado["nao_coberto"][:2],
@@ -2592,6 +2912,7 @@ def _cli_reverter(args):
         f.write(r["texto"])
     print(json.dumps({"ok": True, "saida": os.path.abspath(args.saida), "modo": r["modo"],
                       "marcadores_revertidos": r["marcadores_revertidos"],
+                      "marcadores_alterados_aceitos": r["marcadores_alterados_aceitos"], "avisos": r["avisos"],
                       "identico_ao_original": r["identico_ao_original"],
 
                       "sigiloso_saida": True, "desclassifica_sigilo": False,
@@ -2634,7 +2955,7 @@ def md_revisao(texto, resultado, caminho_excecoes):
               "Auditoria residual do texto mascarado: "
               + ("aprovada, nada sobrou" if (resultado.get("auditoria_residual") or {}).get("aprovada")
                  else "NÃO aprovada"), "",
-              ] + _md_nomes_a_revisar(resultado) + [
+              ] + ([resultado["aviso_senha"], ""] if resultado.get("aviso_senha") else []) + _md_nomes_a_revisar(resultado) + [
               "Palavra igual a um nome de uma palavra só, deixada sem máscara por estar em minúscula "
               "ou fazer parte de outro nome (\"15 dias\", \"São Paulo\"); confira se nenhuma é a "
               "pessoa: " + (", ".join(f"{t} {n}" for t, n in sorted(

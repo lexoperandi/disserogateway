@@ -48,7 +48,9 @@ MODELOS = ("opus", "sonnet", "haiku", "herdado")
 PERFIS = ("P-A", "P-O", "P-S", "P-H")
 
 
-SUPERFICIES_EXIBICAO = ("widget", "artifact", "arquivo")
+# "banca": a sala do conselho da banca visual (banca_estado.json na pasta do caso), que substitui o
+# painel avulso quando a banca está aberta; o painel emitido continua sendo o registro do gate.
+SUPERFICIES_EXIBICAO = ("widget", "artifact", "arquivo", "banca")
 
 
 PASSOS = ("distribuicao", "debate", "votacao", "apreciacao", "fim")
@@ -557,15 +559,28 @@ def _proclamar_light(st, args):
     return {"placar": st["relator"]["placar"], "decisao": certo + "_light"}
 
 
+# A banca visual aberta (banca_estado.json na pasta do caso) é a tela do conselho: o painel emitido
+# continua sendo o registro do gate, mas não se mostra avulso (_shared/banca-visual.md, passo 5).
+# Sem crases: a mensagem leva só os dois comandos do rito (painel e exibir), que o teste roda à letra.
+FRASE_BANCA = ("Com a banca visual aberta (banca_estado.json na pasta do caso), não mostre o painel avulso: "
+               "atualize a sala do conselho com banca_visual.py conselho (--pasta na pasta deste estado, com "
+               "--votos-aprovar, --votos-devolver, --assentos e --ciclo do placar) e declare a exibição com "
+               "--superficie banca; sem banca, mostre o painel pela via da superfície.")
+
+
+def _frase_banca(state=None):
+    return FRASE_BANCA
+
+
 def _proximo_light(state, painel="painel_fragmento.py --registrar"):
-    return (f'Mostre ao advogado o painel da Revisão Light ({codigo(painel)}, pela via da superfície, e `exibir --fase '
-            f'distribuicao`). Despache UM revisor (subagente distinto do autor; sem a ferramenta, o próprio agente '
+    return (f'Emita o painel da Revisão Light ({codigo(painel)}) e declare `exibir --fase distribuicao`. '
+            + _frase_banca(state) + ' Despache UM revisor (subagente distinto do autor; sem a ferramenta, o próprio agente '
             f'em série, só em risco baixo), rode '
             + codigo("conselho_sessao.py lint --state " + citar(os.path.abspath(state))) + ' e '
             f'registre cada mandato na ordem (merito, coerencia, escrita, conformidade) com `mandato --id <mandato> '
             f'--agente-id <id> --voto aprovar|devolver --fundamentacao <razões> --itens <lista do catálogo>`, depois a '
-            f'síntese (`mandato --id relator`) e `proclamar`, emitindo e mostrando o painel a cada um. '
-            + FRASE_MARCADOR)
+            f'síntese (`mandato --id relator`) e `proclamar`, emitindo o painel e atualizando a tela (banca ou painel) '
+            f'a cada um. ' + FRASE_MARCADOR)
 
 
 # 03/12/2026: três devoluções seguidas da mesma peça (ou capítulo) dizem que o defeito não está na
@@ -673,7 +688,58 @@ def _resumo_cegas(st):
     return {"mudaram_apos_debate": [NOMES[c["id"]] for c in cs if c.get("mudou_apos_debate")],
             "sem_preliminar": [NOMES[c["id"]] for c in cs if c.get("sem_preliminar")]}
 
+# A sala do conselho da banca visual (17/12/2026), conferida pelo `exibir --superficie banca`.
+def _assentos(st):
+    """Assentos da sessão: cadeiras, relator e os da ampliação do art. 942 (votados ou convocados)."""
+    art = _d(st, "art942")
+    return (sum(1 for c in _d(st, "cadeiras", list) if isinstance(c, dict))
+            + (1 if isinstance(st.get("relator"), dict) else 0)
+            + sum(1 for x in [*(art.get("votos_extra") or []), *(art.get("convocados") or [])] if isinstance(x, dict)))
+
+
+def _pasta_da_banca(pasta):
+    """A pasta da banca: a do estado do conselho ou, com a peça em subpasta, a raiz do caso (CASO_ID.json) acima
+    dela. Sem raiz registrada não se sobe: a banca da pasta de cima pode ser de outro caso."""
+    d = pasta
+    for _ in range(4):
+        if os.path.isfile(os.path.join(d, "banca_estado.json")):
+            return d if d == pasta or os.path.isfile(os.path.join(d, "CASO_ID.json")) else pasta
+        if os.path.isfile(os.path.join(d, "CASO_ID.json")) or os.path.dirname(d) == d:
+            break
+        d = os.path.dirname(d)
+    return pasta
+
+
+def _exige_sala_do_conselho(st, passo, state):
+    """Exibir pela banca: o banca_estado.json ao lado do --state na sala do conselho, com o placar, os
+    assentos e o ciclo DESTA sessão (a mesma contagem do painel) e, no fim, o carimbo do resultado."""
+    pasta = _pasta_da_banca(os.path.dirname(os.path.abspath(state)))
+    try:
+        with open(os.path.join(pasta, "banca_estado.json"), encoding="utf-8") as fh:
+            b = json.load(fh)
+    except (OSError, ValueError):
+        b = None
+    if not isinstance(b, dict) or b.get("v") != 1:
+        raise Contrato(["sem banca aberta (banca_estado.json ao lado do estado do conselho): exiba o painel "
+                        "pela reserva"], "banca_nao_aberta")
+    if b.get("sala") != "conselho" or b.get("fase") not in ("conselho", "revisao_light"):
+        raise Contrato(["a banca não está na sala do conselho: rode 'banca_visual.py conselho' e declare "
+                        "de novo"], "banca_sem_sala_conselho")
+    car = {"aprovado": "APROVADA", "devolvido": "DEVOLVIDA"}.get(st.get("fase"))
+    if passo == "fim" and (car is None or b.get("carimbo") != car):
+        raise Contrato([f"a sala do conselho não leva o carimbo do resultado ({car}): rode 'banca_visual.py "
+                        f"conselho' com o placar e o carimbo da proclamação"], "banca_carimbo_divergente")
+    ap, dv = _contar_placar(st)
+    certo = {"votos_aprovar": ap, "votos_devolver": dv, "assentos": _assentos(st), "ciclo": st.get("ciclo")}
+    cont = b.get("contadores") if isinstance(b.get("contadores"), dict) else {}
+    errado = [k for k, v in certo.items() if cont.get(k) != v]
+    if errado:
+        raise Contrato([f"a sala do conselho não mostra o placar desta sessão ({', '.join(errado)}): rode "
+                        f"'banca_visual.py conselho' com --votos-aprovar {ap} --votos-devolver {dv} --assentos "
+                        f"{certo['assentos']} --ciclo {certo['ciclo']} e declare de novo"], "banca_placar_divergente")
+
+
 # Tudo o que o principal usa, inclusive os nomes com sublinhado (o `import *` os pularia).
 __all__ = [_n for _n, _v in list(globals().items())
            if not _n.startswith("__") and type(_v) is not type(sys)]
-# selo dsr: sha256=15125a01c396d2fac1ae7d3cffea9d0a3a47d3d1fc1a692480cf1dcda4c19522
+# selo dsr: sha256=2177251a1edb8c8a3712ac76e78dd39c7249a0c1ee21f40d6cd1f3f4a64e1cb4

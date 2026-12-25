@@ -285,12 +285,23 @@ ENDERECO_TRABALHO = "AO JUÍZO DA ___ VARA DO TRABALHO DE ___"
 ENDERECO_ELEITORAL = "AO JUÍZO DA ___ ZONA ELEITORAL DE ___"
 
 
+_RX_ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]")
+
+
+def _sanitizar_exibicao(valor):
+    """Remove ANSI, controles Cc/Cf (ESC, CR, bidi, zero-width) e colapsa whitespace."""
+    t = _RX_ANSI.sub(" ", str(valor or ""))
+    t = "".join(" " if ch in "\r\n\t" else ("" if unicodedata.category(ch) in ("Cc", "Cf") else ch)
+                for ch in t)
+    return " ".join(t.split())
+
+
 class ErroCompetencia(Exception):
     'Erro nomeado: `codigo` é um de pedido_invalido, pedido_ilegivel, cadastro_ilegivel,'
 
 
     def __init__(self, codigo, mensagem):
-        super().__init__(mensagem)
+        super().__init__(_sanitizar_exibicao(mensagem))
         self.codigo = codigo
 
 
@@ -476,8 +487,8 @@ def classificar_parte(parte):
         raise ErroCompetencia("pedido_invalido", "cada parte é um objeto {polo, nome, ...}")
     if parte.get("nome") is not None and not isinstance(parte.get("nome"), str):
         raise ErroCompetencia("pedido_invalido", f"nome de parte «{parte.get('nome')}» não é texto")
-    nome = str(parte.get("nome") or "").strip()
-    polo = str(parte.get("polo") or "").strip().lower()
+    nome = _sanitizar_exibicao(parte.get("nome"))
+    polo = _sanitizar_exibicao(parte.get("polo")).lower()
     if not nome:
         raise ErroCompetencia("pedido_invalido", "parte sem nome")
     if polo not in POLOS:
@@ -651,10 +662,10 @@ def _jef(pedido, partes, fund, avisos, tabela, data):
     if excluido:
         fund("l10259_3_p1")
         nao.append(f"ação de {excluido} está fora do JEF (Lei 10.259, art. 3º, §1º)")
-    elif not (tipo or "").strip():
+    elif not _sanitizar_exibicao(tipo):
         faltam.append("o tipo de ação (para conferir as exclusões do art. 3º, §1º)")
     elif not sem_exclusao:
-        faltam.append(f"o tipo de ação: «{tipo.strip()}», em texto livre, não confirma que a causa "
+        faltam.append(f"o tipo de ação: «{_sanitizar_exibicao(tipo)}», em texto livre, não confirma que a causa "
                       f"está fora das exclusões do art. 3º, §1º; informe a chave da exclusão ou "
                       f"{TIPO_SEM_EXCLUSAO}")
     valor = _decimal(pedido.get("valor_causa"), "valor_causa")

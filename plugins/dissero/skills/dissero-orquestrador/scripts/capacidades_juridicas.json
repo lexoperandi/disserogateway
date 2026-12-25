@@ -96,16 +96,16 @@
       "ordem": 7,
       "id": "auditoria_pjecalc",
       "nome": "Auditoria de PJe-Calc e laudo contábil",
-      "enabled": false,
-      "estado": "aguardando_revisao",
+      "enabled": true,
+      "estado": "habilitada",
       "entrypoint": "skills/dissero-orquestrador/scripts/auditar_calculo_alheio.py",
       "fonte_oficial": "https://www.planalto.gov.br/ccivil_03/_ato2015-2018/2015/lei/l13105.htm",
       "valid_from": "2026-10-19",
-      "valid_to": "2026-12-31",
+      "valid_to": "2027-12-31",
       "extracted_at": "2026-10-19",
       "source_sha256": "c56b9bc4674f0494f05bba0e98cc72972c8ee142432d8710cc61f87f034a6297",
-      "reviewed_by": null,
-      "nota_da_fonte": "CPC (Lei 13.105/2015), art. 473: o que o laudo pericial deve conter (incisos I a IV) e os §§ 1º a 3º; o sha256 é do documento baixado do Planalto em 19/10/2026. Norma técnica: NBC TP 01 (R2), de 20/02/2025, do Conselho Federal de Contabilidade, texto vigente (revogou a NBC TP 01 (R1)), item 58, estrutura mínima do laudo pericial contábil; PDF oficial em https://www1.cfc.org.br/sisweb/SRE/docs/NBCTP01(R2).pdf, sha256 c9d62165f03a6836c1fd756e0f97cf1672aa233b71fe2f649d15bae1c50edfba, baixado em 19/10/2026. O motor não recalcula: confere a coerência interna do cálculo alheio (soma, fator, base, período, sinal) e a presença dos itens de estrutura do laudo. Os itens de estrutura seguem o texto vigente do CPC, art. 473, e o item 58 da NBC TP 01 (R2) (alíneas b, e, h e i). Vigência proposta até 31/12/2026, como as demais fichas. Para ligar falta a revisão e a assinatura do advogado (`reviewed_by`), com a tolerância de arredondamento (PENDENCIAS.md, item 4). Doutrina em references/acervo/auditoria-de-laudo-pericial-contabil.md."
+      "reviewed_by": "ativação autorizada pelo advogado em 22/12/2026 — uso provisório, com correção por identificação de erro; tolerância de 1 centavo por parcela",
+      "nota_da_fonte": "CPC (Lei 13.105/2015), art. 473: o que o laudo pericial deve conter (incisos I a IV) e os §§ 1º a 3º; o sha256 é do documento baixado do Planalto em 19/10/2026. Norma técnica: NBC TP 01 (R2), de 20/02/2025, do Conselho Federal de Contabilidade, texto vigente (revogou a NBC TP 01 (R1)), item 58, estrutura mínima do laudo pericial contábil; PDF oficial em https://www1.cfc.org.br/sisweb/SRE/docs/NBCTP01(R2).pdf, sha256 c9d62165f03a6836c1fd756e0f97cf1672aa233b71fe2f649d15bae1c50edfba, baixado em 19/10/2026. O motor não recalcula as verbas; refaz o total do FGTS, a multa e os juros só com as bases, os índices e as taxas do próprio arquivo, pela regra medida no PJe-Calc 2.16.0; caso não medido sai com aviso e sem número. Confere a coerência interna do cálculo alheio (soma, fator, base, período, sinal) e a presença dos itens de estrutura do laudo. Os itens de estrutura seguem o texto vigente do CPC, art. 473, e o item 58 da NBC TP 01 (R2) (alíneas b, e, h e i). Vigência até 31/12/2027, definida pelo advogado na assinatura: a ficha não depende de tabela anual, e versão nova do PJe-Calc só entra depois de medida. Tolerância de arredondamento: 1 centavo por parcela, que na soma cresce com a raiz do número de parcelas. Doutrina em references/acervo/auditoria-de-laudo-pericial-contabil.md. Desde 21/12/2026 o auditor também lê o arquivo .PJC do PJe-Calc (--pjc, scripts/leitor_pjc.py, só cálculo liquidado na versão 2.16.0, medida com arquivos exportados do PJe-Calc Cidadão instalado) e confere a soma do corrigido com o índice que o próprio arquivo declara; o leitor transcreve e não lê os dados das partes."
     },
     {
       "ordem": 8,

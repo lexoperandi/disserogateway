@@ -113,6 +113,10 @@ try:
 except Exception:
     etapa_tentada = None
 try:
+    import falas_do_advogado
+except Exception:
+    falas_do_advogado = None
+try:
     import situacao_julgados
 except Exception as _erro_situacao:
     situacao_julgados = None
@@ -263,7 +267,8 @@ def _leitura_pelo_squad(st):
                        "caso: a leitura dos autos precisa passar pela turma. Inicie com "
                        "`squad.py init --area <area do caso>` e conclua a etapa `memoria`, ou "
                        "declare a dispensa em "
-                       "`init --sem-squad <motivo>`. " + FRASE_MARCADOR)
+                       "`init --sem-squad <motivo> --palavras-squad <o que o advogado escreveu>` (só com a "
+                       "dispensa dele; autos lidos não dispensam). " + FRASE_MARCADOR)
     try:
         with open(caminho, encoding="utf-8") as arquivo:
             squad = json.load(arquivo)
@@ -418,6 +423,10 @@ def validar_contrato(st):
     for chave in ("dispensa_adversarial", "dispensa_squad"):
         if st.get(chave) is not None and not isinstance(st[chave], str):
             m.append(f"{chave} deve ser string (o motivo da dispensa) ou null")
+    if st.get("dispensa_squad_palavras") is not None and not isinstance(st["dispensa_squad_palavras"], str):
+        m.append("dispensa_squad_palavras deve ser string (as palavras do advogado) ou null")
+    if st.get("dispensa_squad_conferencia") is not None and not isinstance(st["dispensa_squad_conferencia"], dict):
+        m.append("dispensa_squad_conferencia deve ser objeto (a conferência das palavras) ou null")
     if st.get("grau_jurisdicao") is not None and st["grau_jurisdicao"] not in GRAUS:
         m.append(f"grau_jurisdicao deve ser um de {GRAUS} ou null")
     if "processos" in st and (not isinstance(st["processos"], list)
@@ -890,6 +899,130 @@ def _str_ou_vazio(v):
     return v.strip() if isinstance(v, str) and v.strip() else ""
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+_OBJ_SQ = r"(?:o |a )?(?:squad|turma)"
+_PODE_SQ = r"(?:(?:voce |voces )?(?:pode|podem)(?: sim)? )"
+_FORMAS_SQ = (
+    r"(?:eu )?(?:dispenso|dispense|dispensa) " + _OBJ_SQ,
+    _PODE_SQ + r"(?:dispensar|pular) " + _OBJ_SQ,
+    r"(?:pule|pulem) " + _OBJ_SQ,
+    r"nao precisa (?:de|do|da) (?:squad|turma)",
+    r"nao (?:use|rode|chame) " + _OBJ_SQ,
+    _PODE_SQ + r"?seguir sem " + _OBJ_SQ,
+)
+_COMPL_SQ = (r"(?: (?:nesta|nessa|neste|nesse) (?:peca|caso|processo|vez)| aqui| agora| desta vez|"
+             r" dessa vez| por favor)?")
+_DISPENSA_SQ = re.compile(r"(?:(?:sim|ok|certo),? )?(?:" + "|".join(_FORMAS_SQ) + r")" + _COMPL_SQ
+                          + _COMPL_SQ)
+
+
+def _norm_simples(texto):
+    if falas_do_advogado is not None and hasattr(falas_do_advogado, "normalizar"):
+        return falas_do_advogado.normalizar(texto)
+    import unicodedata
+    s = unicodedata.normalize("NFKD", texto or "")
+    return " ".join("".join(c for c in s if not unicodedata.combining(c)).split()).casefold()
+
+
+def dispensa_dita(palavras):
+    'True só se as palavras são UMA sentença inteira que é, ela mesma, uma das formas inequívocas'
+
+    bruto = str(palavras or "").strip()
+    if not bruto or "\n" in bruto or "\r" in bruto:
+        return False
+    n = _norm_simples(bruto).rstrip(" .!")
+    if not n or any(c in n for c in ".!?;:"):
+        return False
+    return _DISPENSA_SQ.fullmatch(n) is not None
+
+
+def _ancora_sem_squad(entrada):
+    cmd = entrada.get("command") if isinstance(entrada, dict) else None
+    return isinstance(cmd, str) and "estado_peca" in cmd and "--sem-squad" in cmd
+
+
+def conferir_dispensa_squad(palavras, env=None, livro=None):
+    """(conferência, None) ou (None, motivo da recusa) da dispensa do squad pelas palavras dele."""
+    p = " ".join((palavras or "").split())
+    if not p:
+        return None, ("a dispensa do squad é do advogado: falta --palavras-squad com o que ele escreveu "
+                      "dispensando o squad nesta peça. Autos já lidos, peça única ou urgência não dispensam")
+    if len(p) > 600:
+        return None, "--palavras-squad leva só a frase dele (até 600 caracteres), não a conversa"
+    if not dispensa_dita(p):
+        return None, ("as palavras gravadas não são, inteiras, uma dispensa inequívoca do squad. Valem só "
+                      "frases como «dispenso o squad», «pode dispensar o squad nesta peça», «pule a turma», "
+                      "«não precisa da turma aqui», «não use o squad» ou «pode seguir sem o squad»; «sem» no "
+                      "começo da frase, mais coisa depois da vírgula, negação, pergunta ou trecho recortado "
+                      "não dispensam (na dúvida, o squad fica pendente). Grave a frase dele, inteira, como "
+                      "ele a escreveu")
+    if falas_do_advogado is None or not hasattr(falas_do_advogado, "conferir_frase"):
+        return {"estado": "nao_conferida", "fonte": None, "resposta": None,
+                "motivo": "o leitor das mensagens do advogado não está nesta cópia do plugin"}, None
+    return falas_do_advogado.conferir_frase(p, env=env, livro=livro, ancora=_ancora_sem_squad)
+
+
+def _sinal_esteira(tipo, evento=None, fonte=None, sessao="", pasta=""):
+    'Sinal da esteira de autocorreção (19/12/2026), por lista fechada: a dispensa do squad com a FONTE da'
+
+
+    try:
+        import telemetria_rito
+        if tipo == "metodo":
+            telemetria_rito.registrar_metodo(evento, fonte, sessao=sessao or "", pasta=pasta)
+        elif tipo == "etapa":
+            telemetria_rito.registrar_falha("etapa_rito_interrompida", sessao=sessao or "")
+    except Exception:
+        pass
+
+
+def _fonte_da_dispensa(conf):
+    return "fala_sessao" if (conf or {}).get("estado") == "conferida" else "sem_fonte"
+
+
+def _decidir_dispensa_squad(args):
+    '(motivo, palavras, conferência, recusa): a dispensa pedida no `init`, conferida. Sem'
+
+    motivo = _str_ou_vazio(getattr(args, "sem_squad", None))
+    if not motivo:
+        return None, None, None, None
+    palavras = " ".join((getattr(args, "palavras_squad", None) or "").split())
+    conf, porque = conferir_dispensa_squad(palavras)
+    if conf is None:
+        return None, None, None, porque
+    return motivo, palavras, conf, None
+
+
+def _frase_dispensa_recusada(porque, nasceu):
+    return ("DISPENSA DO SQUAD RECUSADA: " + porque.rstrip(" .") + ". "
+            + ("O controle da peça foi aberto com o squad PENDENTE: siga a leitura pela turma "
+               "(`squad.py init --area <área do caso>`) " if nasceu else
+               "A dispensa do squad não foi gravada no registro da peça. Siga a leitura pela turma ")
+            + "ou pergunte ao advogado se ele dispensa o squad nesta peça e, com a palavra dele, grave-a "
+              "num comando só: `estado_peca.py init --state <PECA_STATE.json> ... --sem-squad <motivo> "
+              "--palavras-squad <o que ele escreveu>`. A escolha do Conselho (completo ou light) não é "
+              "decisão do nascimento da peça: ela se faz na fase do Conselho. " + FRASE_MARCADOR)
+
+
 def _recomeco(args):
     '(anterior, motivos, saida) do `init` sobre um PECA_STATE que já existe.'
 
@@ -914,9 +1047,19 @@ def _recomeco(args):
             return None, [], _saida("estado_ilegivel", None, [
                 f"O PECA_STATE em {_nome_arq(args.state)} não se lê, e a dispensa não foi gravada."], 1)
         motivos = []
+        recusa_squad = None
         if sem_squad:
-            atual["exigir_squad"], atual["dispensa_squad"] = False, sem_squad
-            motivos.append(f"DISPENSA DO SQUAD registrada no estado existente ({sem_squad}); fases intactas")
+
+            m_sq, pal_sq, conf_sq, recusa_squad = _decidir_dispensa_squad(args)
+            if recusa_squad is None:
+                atual["exigir_squad"], atual["dispensa_squad"] = False, m_sq
+                atual["dispensa_squad_palavras"], atual["dispensa_squad_conferencia"] = pal_sq, conf_sq
+                motivos.append(f"DISPENSA DO SQUAD registrada no estado existente ({sem_squad}); fases intactas")
+                _sinal_esteira("metodo", "dispensa_squad", _fonte_da_dispensa(conf_sq),
+                               sessao=atual.get("session_id") or "", pasta=os.path.dirname(os.path.abspath(args.state)))
+        if recusa_squad is not None and not sem_adv:
+            return None, [], _saida("dispensa_squad_recusada", atual,
+                                    [_frase_dispensa_recusada(recusa_squad, nasceu=False)], 1)
         if sem_adv:
             atual["exigir_adversarial"], atual["dispensa_adversarial"] = False, sem_adv
             motivos.append(f"DISPENSA DO ADVERSARIAL registrada no estado existente ({sem_adv}); "
@@ -926,6 +1069,9 @@ def _recomeco(args):
 
 
         _escrever_selado(args.state, atual)
+        if recusa_squad is not None:
+            return None, [], _saida("dispensa_squad_recusada", atual,
+                                    motivos + [_frase_dispensa_recusada(recusa_squad, nasceu=False)], 1)
         return None, [], _saida("dispensa_registrada", atual, motivos, 0)
     if not getattr(args, "recomecar", False):
         return None, [], _saida("estado_existente", None, [
@@ -962,6 +1108,11 @@ def _recomeco(args):
                 "copia": os.path.relpath(copia, os.path.dirname(os.path.abspath(args.state)))}
     reinicios = anterior.get("reinicios") if isinstance(anterior.get("reinicios"), list) else []
     herdado = {"reinicios": reinicios + [registro], "ciclo": ciclo + 1}
+
+
+    _feitas = set(registro["fases_concluidas_anteriores"])
+    if _feitas and not set(ORDEM) <= _feitas:
+        _sinal_esteira("etapa", sessao=anterior.get("session_id") or getattr(args, "session_id", None) or "")
     if isinstance(anterior.get("reaberturas"), list):
         herdado["reaberturas"] = anterior["reaberturas"]
     return herdado, [f"RECOMEÇO registrado ({motivo}): o estado anterior está em "
@@ -976,6 +1127,9 @@ def cmd_init(args):
     herdado, motivos_recomeco, recusa = _recomeco(args)
     if recusa is not None:
         return recusa
+
+
+    m_sq, pal_sq, conf_sq, recusa_squad = _decidir_dispensa_squad(args)
     st = {
         "peca": args.peca,
         "risco": args.risco,
@@ -991,14 +1145,16 @@ def cmd_init(args):
         "exigir_adversarial": not _str_ou_vazio(getattr(args, "sem_adversarial", None)),
         "dispensa_adversarial": _str_ou_vazio(getattr(args, "sem_adversarial", None)) or None,
         "exigir_estanqueidade": bool(getattr(args, "exigir_estanqueidade", False)),
-        "exigir_squad": not _str_ou_vazio(getattr(args, "sem_squad", None)),
-        "dispensa_squad": _str_ou_vazio(getattr(args, "sem_squad", None)) or None,
+        "exigir_squad": m_sq is None,
+        "dispensa_squad": m_sq,
         "pendencias_jurisprudencia": [],
 
 
         "exame_mapa": True,
         "fases": {f: {"status": "pendente", "artefato": "", "evidencia": {}} for f in ORDEM},
     }
+    if m_sq is not None:
+        st["dispensa_squad_palavras"], st["dispensa_squad_conferencia"] = pal_sq, conf_sq
     if args.ts:
         st["atualizado"] = args.ts
 
@@ -1078,6 +1234,15 @@ def cmd_init(args):
                 f"--entrega-por-download`); sem a declaração, o `pode-entregar` barra no fim. " + FRASE_MARCADOR)
     validar_contrato(st)
     _gravar(args.state, st, novo=True)
+    if m_sq is not None:
+        _sinal_esteira("metodo", "dispensa_squad", _fonte_da_dispensa(conf_sq), sessao=st.get("session_id") or "",
+                       pasta=os.path.dirname(os.path.abspath(args.state)))
+    if recusa_squad is not None:
+        return _saida("dispensa_squad_recusada", st,
+                      motivos + [_frase_dispensa_recusada(recusa_squad, nasceu=True)], 1)
+    if conf_sq is not None and conf_sq.get("estado") != "conferida":
+        motivos.append("DISPENSA DO SQUAD gravada SEM conferência nas mensagens do advogado ("
+                       + (conf_sq.get("motivo") or "sem registro legível") + ")")
     return _saida("inicializado", st, motivos, 0)
 
 
@@ -1541,7 +1706,7 @@ def _regioes_da_peca(caminho):
         if os.path.getsize(caminho) > _TETO_XML_ANEXO:
             return None
         with zipfile.ZipFile(caminho) as z:
-            xml = z.read("word/document.xml").decode("utf-8", "replace")
+            xml = _ler_parte_segura(z, "word/document.xml").decode("utf-8", "replace")
     except Exception:
         return None
     regioes, pos, nivel, inicio, aninhada = [], 0, 0, 0, False
@@ -1695,7 +1860,7 @@ def _texto_do_docx_anexo(caminho):
                 if _RX_PARTE_EMBUTIDA.search(nome):
                     return None, "o .docx traz parte importada, objeto ou fonte embutida"
                 if nome.endswith(".xml"):
-                    partes.append(z.read(nome).decode("utf-8", "replace"))
+                    partes.append(_ler_parte_segura(z, nome).decode("utf-8", "replace"))
     except Exception:
         return None, "o conteúdo não é de um .docx"
     xml = "\n".join(partes)
@@ -2992,7 +3157,11 @@ def _texto_docx(docx_path, tabelas=False):
         return ""
     try:
         with zipfile.ZipFile(docx_path) as z:
-            corpo = ET.fromstring(z.read("word/document.xml")).find(_W + "body")
+            with z.open("word/document.xml") as fh:
+                _raw = fh.read(32 * 1024 * 1024 + 1)
+            if len(_raw) > 32 * 1024 * 1024 or re.search(rb"<!\s*(?:DOCTYPE|ENTITY)\b", _raw, re.I):
+                return ""
+            corpo = ET.fromstring(_raw).find(_W + "body")
     except Exception:
         return ""
     if corpo is None:
@@ -3057,7 +3226,7 @@ def _origem_da_relacao(docx_path):
     """Hash do `achados.json` carimbado na Relação, ou None se o .docx não é uma Relação."""
     try:
         with zipfile.ZipFile(docx_path) as z:
-            xml = z.read("docProps/core.xml").decode("utf-8", "replace")
+            xml = _ler_parte_segura(z, "docProps/core.xml").decode("utf-8", "replace")
     except Exception:
         return None
     m = re.search(re.escape(MARCA_RELACAO) + r"([0-9a-f]{64})", xml)
@@ -3075,7 +3244,7 @@ def _lacunas_da_relacao(docx_path):
 
     try:
         with zipfile.ZipFile(docx_path) as z:
-            xml = z.read("docProps/core.xml").decode("utf-8", "replace")
+            xml = _ler_parte_segura(z, "docProps/core.xml").decode("utf-8", "replace")
     except Exception:
         return None
     m = re.search(re.escape(MARCA_LACUNAS) + r"([a-z_=0-9;]+)", xml)
@@ -3844,12 +4013,24 @@ def _so_espaco(texto):
     return re.sub(r"\s+", " ", texto or "").strip()
 
 
+_LIMITE_PARTE_DOCX = 32 * 1024 * 1024
+_RX_XML_PROIBIDO = re.compile(rb"<!\s*(?:DOCTYPE|ENTITY)\b", re.I)
+
+
+def _ler_parte_segura(z, nome, limite=_LIMITE_PARTE_DOCX):
+    with z.open(nome) as fh:
+        raw = fh.read(limite + 1)
+    if len(raw) > limite or _RX_XML_PROIBIDO.search(raw):
+        raise ValueError(f"parte {nome} recusada (teto ou DOCTYPE/ENTITY)")
+    return raw
+
+
 def _partes_do_docx(caminho):
     """(custom.xml, document.xml) do pacote, cada um bytes ou None; None se o zip é ilegível."""
     try:
         with zipfile.ZipFile(caminho) as z:
             nomes = set(z.namelist())
-            return tuple(z.read(n) if n in nomes else None
+            return tuple(_ler_parte_segura(z, n) if n in nomes else None
                          for n in ("docProps/custom.xml", "word/document.xml"))
     except Exception:
         return None
@@ -3993,7 +4174,7 @@ def residuos_no_docx(caminho, vocabulario):
     try:
         with zipfile.ZipFile(caminho) as z:
             nomes = set(z.namelist())
-            xmls = [z.read(n) for n in _PARTES_DE_TEXTO if n in nomes]
+            xmls = [_ler_parte_segura(z, n) for n in _PARTES_DE_TEXTO if n in nomes]
     except Exception:
         return None
     achados, vistos = [], set()
@@ -4703,7 +4884,11 @@ def main():
 
     pi.add_argument("--sem-squad", dest="sem_squad", default=None, metavar="MOTIVO",
                     help="dispensa o squad NESTA peca, com o motivo gravado no estado. O squad "
-                         "e obrigatorio em peca nova; dispensar exige dizer por que")
+                         "e obrigatorio em peca nova; dispensar exige dizer por que E a palavra do "
+                         "advogado (--palavras-squad). Autos lidos, peca unica ou urgencia nao dispensam")
+    pi.add_argument("--palavras-squad", dest="palavras_squad", default=None, metavar="PALAVRAS",
+                    help="o que o advogado escreveu dispensando o squad nesta peca, como ele escreveu; "
+                         "conferido no registro da conversa")
     pi.add_argument("--sem-adversarial", dest="sem_adversarial", default=None, metavar="MOTIVO",
                     help="dispensa a etapa adversarial NESTA peca, com o motivo gravado no estado. "
                          "A etapa e obrigatoria em peca nova; dispensar exige dizer por que")

@@ -84,9 +84,12 @@ def _safe_json_loads(text: str) -> Any:
 
 
 def _write_json_atomic(path: str, value: Mapping[str, Any]) -> None:
-    target = os.path.realpath(os.path.abspath(path))
+
+
+    target = os.path.abspath(path)
     parent = os.path.dirname(target)
-    os.makedirs(parent, exist_ok=True)
+    if not os.path.isdir(parent) or _eh_link(parent):
+        raise ValueError("pasta do manifesto não é diretório comum")
     fd, temporary = tempfile.mkstemp(prefix=".pje-manifest-", suffix=".tmp", dir=parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
@@ -94,6 +97,11 @@ def _write_json_atomic(path: str, value: Mapping[str, Any]) -> None:
             stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())
+
+
+
+        if os.path.lexists(target) and not _regular_non_symlink(target):
+            raise ValueError("manifesto existente não é arquivo regular")
         os.replace(temporary, target)
         _fsync_directory(parent)
     finally:
@@ -172,12 +180,35 @@ def _confined_path(root: str, relative: str) -> str | None:
     return candidate
 
 
+
+
+
+_ETIQUETAS_DE_LINK = frozenset({
+    getattr(stat, "IO_REPARSE_TAG_SYMLINK", 0xA000000C),
+    getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003),
+})
+
+
+def _info_eh_link(info: os.stat_result) -> bool:
+    """Symlink (qualquer sistema) ou junção NTFS, a partir do resultado de `os.lstat`."""
+    if stat.S_ISLNK(info.st_mode):
+        return True
+    return getattr(info, "st_reparse_tag", None) in _ETIQUETAS_DE_LINK
+
+
+def _eh_link(path: str) -> bool:
+    try:
+        return _info_eh_link(os.lstat(path))
+    except OSError:
+        return False
+
+
 def _regular_non_symlink(path: str) -> bool:
     try:
         info = os.lstat(path)
     except OSError:
         return False
-    return stat.S_ISREG(info.st_mode) and not stat.S_ISLNK(info.st_mode)
+    return stat.S_ISREG(info.st_mode) and not _info_eh_link(info)
 
 
 def _path_has_symlink_segment(path: str) -> bool:
@@ -188,7 +219,7 @@ def _path_has_symlink_segment(path: str) -> bool:
         if part in {os.sep, ""}:
             continue
         current = os.path.join(current, part)
-        if os.path.lexists(current) and os.path.islink(current):
+        if os.path.lexists(current) and _eh_link(current):
 
 
             if (sys.platform == "darwin" and current in ("/var", "/tmp")
@@ -203,7 +234,7 @@ def _directory_has_symlink(path: str) -> bool:
         for name in directories + files:
             candidate = os.path.join(current, name)
             try:
-                if stat.S_ISLNK(os.lstat(candidate).st_mode):
+                if _info_eh_link(os.lstat(candidate)):
                     return True
             except OSError:
                 return True
@@ -341,8 +372,12 @@ def _read_previous(
     processo_cnj: str | None = None,
 ) -> tuple[dict[str, Any] | None, str | None, bool]:
     path = _manifest_path(destination)
-    if not os.path.isfile(path) or os.path.islink(path):
+    if not os.path.lexists(path):
         return None, None, True
+
+
+    if not _regular_non_symlink(path):
+        return None, None, False
     try:
         raw = Path(path).read_bytes()
         payload = _safe_json_loads(raw.decode("utf-8"))
@@ -537,7 +572,7 @@ def importar_manual(
         return result
     authorized = True
     source_input = os.path.abspath(os.fspath(origem))
-    if os.path.islink(source_input):
+    if _eh_link(source_input):
         return result
     source = os.path.realpath(source_input)
     if _path_has_symlink_segment(source_input):

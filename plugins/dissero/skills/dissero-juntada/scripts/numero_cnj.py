@@ -48,6 +48,12 @@ RE_CNJ = re.compile(
 )
 
 
+
+RE_CNJ_ESPACADO = re.compile(
+    r"(?<!\d)(?:\d{7} ?- ?\d{2} ?\. ?\d{4} ?\. ?\d ?\. ?\d{2} ?\. ?\d{4}|\d{20})(?!\d)"
+)
+
+
 SEGMENTOS = {
     "1": "Supremo Tribunal Federal",
     "2": "Conselho Nacional de Justiça",

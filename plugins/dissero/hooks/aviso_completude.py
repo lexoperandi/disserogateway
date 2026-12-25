@@ -246,8 +246,9 @@ _MSG_SQUAD = ("[Dissero · squad] A redação está começando e esta peça EXIG
               "obrigatório por determinação do advogado, para que a leitura dos autos seja "
               "repartida entre agentes e nenhuma página fique sem leitor. Rode `squad.py init --area <área do caso>` "
               "e conclua a etapa `memoria` antes de redigir — a entrega será BARRADA sem isso. "
-              "Se esta peça dispensa o squad, declare o motivo em `estado_peca.py init "
-              "--sem-squad <motivo>`. " + FRASE_MARCADOR)
+              "Dispensa do squad só por palavra do advogado (autos lidos, peça única ou urgência não "
+              "dispensam): com ela, `estado_peca.py init --sem-squad <motivo> --palavras-squad <o que ele "
+              "escreveu>`. " + FRASE_MARCADOR)
 
 
 def _aviso_de_squad(st, state_path):
@@ -290,6 +291,9 @@ def main():
     except Exception:
         ev = {}
     try:
+        import escopo_sessao as _escopo
+        if not _escopo.ativo(ev):
+            return 0
         saida = aviso(ev)
     except Exception:
         saida = None

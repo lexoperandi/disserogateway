@@ -110,7 +110,7 @@ ESTADO_PECA = os.path.join(_ROOT, "skills", "dissero-peticao", "scripts", "estad
 
 if AQUI not in sys.path:
     sys.path.insert(0, AQUI)
-from shell_seguro import citar as _citar, FRASE_MARCADOR as _FRASE_MARCADOR
+from shell_seguro import citar as _citar, FRASE_MARCADOR as _FRASE_MARCADOR, palavra_bash as _palavra_bash
 
 _CMD_ENTREGAR = (f'{"python" if os.name == "nt" else "python3"} {_citar(ESTADO_PECA)} entregar '
                  f'--state <PECA_STATE.json do caso> '
@@ -315,7 +315,7 @@ def _fora_de_aspas_simples(bruto):
     return "".join(out)
 
 
-def _dividir(cmd, tipo=None, descartes=None, anomalias=None, heredocs=None):
+def _dividir(cmd, tipo=None, descartes=None, anomalias=None, heredocs=None, colar_corpo=False):
     '[(trecho, separador que o encerra)] do comando, separado por nova linha, `;`, `&&`, `||` e'
 
 
@@ -350,6 +350,7 @@ def _dividir(cmd, tipo=None, descartes=None, anomalias=None, heredocs=None):
             codigo = bool(_INTERP_HEREDOC.match(dono))
             if codigo or _heredoc_de_dado(dono, "".join(atual), pendentes):
                 j = i + _quebra_em(cmd, i)
+                colados = []
                 for delim, tira_tab, _citado in pendentes:
                     corpo = []
                     while j < n:
@@ -362,7 +363,11 @@ def _dividir(cmd, tipo=None, descartes=None, anomalias=None, heredocs=None):
                         corpo.append(linha)
                     if codigo and heredocs is not None:
                         heredocs.append((dono, "\n".join(corpo)))
-                partes.append(("".join(atual), "\n"))
+                    if codigo and colar_corpo:
+                        colados += corpo
+
+
+                partes.append(("".join(atual) + ("\n" + "\n".join(colados) if colados else ""), "\n"))
                 atual, pendentes = [], []
                 i = min(j, n)
                 continue
@@ -521,7 +526,7 @@ def _desembrulhar(s):
     return None
 
 
-def _partes(cmd, nivel=0, tipo=None, descartes=None, anomalias=None, heredocs=None):
+def _partes(cmd, nivel=0, tipo=None, descartes=None, anomalias=None, heredocs=None, colar_corpo=False):
     '[(sub-comando, subshells abertos antes dele, subshells fechados depois dele, em segundo'
 
 
@@ -532,7 +537,7 @@ def _partes(cmd, nivel=0, tipo=None, descartes=None, anomalias=None, heredocs=No
 
 
     tipo = tipo or _TIPO
-    pedacos = _dividir(cmd, tipo, descartes, anomalias, heredocs)
+    pedacos = _dividir(cmd, tipo, descartes, anomalias, heredocs, colar_corpo)
     if pedacos is None:
         pedacos = [(p, "") for p in _SEP.split(cmd)]
     out = []
@@ -540,7 +545,8 @@ def _partes(cmd, nivel=0, tipo=None, descartes=None, anomalias=None, heredocs=No
         s, abre, fecha = _sem_agrupamento(p.strip())
         fundo = sep == "&"
         dentro = _desembrulhar(s) if s and nivel < 3 else None
-        filhos = _partes(dentro[0], nivel + 1, dentro[1], descartes, anomalias, heredocs) if dentro else []
+        filhos = (_partes(dentro[0], nivel + 1, dentro[1], descartes, anomalias, heredocs, colar_corpo)
+                  if dentro else [])
         if filhos:
             s0, a0, f0, b0, t0 = filhos[0]
             filhos[0] = (s0, a0 + abre + 1, f0, b0, t0)
@@ -552,9 +558,9 @@ def _partes(cmd, nivel=0, tipo=None, descartes=None, anomalias=None, heredocs=No
     return out
 
 
-def _subcomandos(cmd):
+def _subcomandos(cmd, colar_corpo=False):
     """Os sub-comandos de `cmd`, na ordem (ver `_partes`)."""
-    return [s for s, _a, _f, _b, _t in _partes(cmd)] if isinstance(cmd, str) else []
+    return [s for s, _a, _f, _b, _t in _partes(cmd, colar_corpo=colar_corpo)] if isinstance(cmd, str) else []
 
 
 def _raizes_tmp():
@@ -1958,7 +1964,7 @@ def _entrega_bash(cmd):
 
     if not isinstance(cmd, str):
         return None
-    for sub in _subcomandos(cmd):
+    for sub in _subcomandos(cmd, colar_corpo=True):
         alvo = _entrega_sub(sub)
         if alvo:
             return alvo
@@ -2089,7 +2095,8 @@ _PATS_SAIDA_API = (
 
 def _palavra(t):
     """Nome de programa no token: sem aspas, sem pasta, sem `.exe`, em minúsculas."""
-    b = re.split(r'[\\/]', _desaspar(t))[-1].lower()
+
+    b = re.split(r'[\\/]', _palavra_bash(t) if _TIPO == "posix" else _desaspar(t))[-1].lower()
     return b[:-4] if b.endswith(".exe") else b
 
 
@@ -2375,7 +2382,7 @@ def _cd_no_meio(sub):
                if t[:1] not in "\"'")
 
 
-def _percorrer(cmd, cwd, com_tipo=False):
+def _percorrer(cmd, cwd, com_tipo=False, colar_corpo=False):
     '[(sub-comando, pasta em que roda, pasta desconhecida ou None)] de `cmd`, sem os `cd`.'
 
 
@@ -2389,7 +2396,7 @@ def _percorrer(cmd, cwd, com_tipo=False):
 
 
     out, pasta, cd_var, subshells, pilha = [], cwd, None, [], []
-    for sub, abre, fecha, fundo, shell in (_partes(cmd) if isinstance(cmd, str) else []):
+    for sub, abre, fecha, fundo, shell in (_partes(cmd, colar_corpo=colar_corpo) if isinstance(cmd, str) else []):
         subshells += [(pasta, cd_var, list(pilha))] * abre
         mud = _mudanca_de_pasta(sub) if sub else None
         if mud is not None:
@@ -2474,7 +2481,7 @@ def _pares_da_entrega(tool_name, tool_input, cwd):
         return [([], [fp])]
     if _eh_shell(tool_name):
         return [(_nomeados_do_sub(sub, pasta), [(s, pasta) for s in _saidas_do_comando(sub)])
-                for sub, pasta, _cd_var in _percorrer(_comando_de(tool_input), cwd)
+                for sub, pasta, _cd_var in _percorrer(_comando_de(tool_input), cwd, colar_corpo=True)
                 if _entrega_sub(sub)]
     if _eh_tool_arquivo(tool_name):
         caminhos = [(c, cwd) for c in _valores_caminho(tool_input)]
@@ -2815,8 +2822,15 @@ def _varredura_bloqueia(evento, alvo, origens=()):
 
 
 TIPOS_MARCADOR = ("CPF", "CNPJ", "PIS", "CNJ", "OAB", "PESSOA", "LOCAL",
-                  "EMAIL", "TELEFONE", "CEP", "RG", "ENDERECO", "CONTA", "DATA_NASC", "REGISTRO")
-_MARCADOR_RX = re.compile(r"\[(?:" + "|".join(TIPOS_MARCADOR) + r")_\d+\]")
+                  "EMAIL", "TELEFONE", "CEP", "RG", "ENDERECO", "CONTA", "DATA_NASC", "REGISTRO", "DOC_PESSOAL")
+
+
+_TIPOS_COMUNS_MARCADOR = ("CONTA", "LOCAL", "REGISTRO", "TELEFONE")
+_MARCADOR_RX = re.compile(
+    r"\\?\[\s*(?i:" + "|".join(TIPOS_MARCADOR).replace("_", r"[\s_\\\-–—]+") + r")\s*\\?_\s*\d+\s*\\?\]"
+    r"|\\?\[\s*(?:(?i:" + "|".join(t for t in TIPOS_MARCADOR if t not in _TIPOS_COMUNS_MARCADOR).replace("_", r"[\s_\\\-–—]+") + r")|"
+    + "|".join(_TIPOS_COMUNS_MARCADOR) + r")[\s\-–—]*\d{1,2}\s*\\?\]"
+    r"|(?<![^\W_])(?<![/\\\-])(?i:PESSOA|DATA\\?_NASC)\\?_\d+(?![^\W_]|\.\w)")
 
 
 _PARTES_DE_TEXTO = re.compile(r"^word/(?:document|header\d*|footer\d*|footnotes|endnotes|comments)\.xml$")
@@ -4252,7 +4266,8 @@ def _origem_plugin_seg(seg, pasta, raizes, formas, lidos):
             i += 1
     caminhos += [_caminho_do_token(e, pasta) for e in _entradas_redirecionadas(toks)]
     if prog == "dd":
-        caminhos += [_caminho_do_token(_desaspar(a)[3:], pasta) for a in args if _desaspar(a).startswith("if=")]
+        _arg = _palavra_bash if _TIPO == "posix" else _desaspar
+        caminhos += [_caminho_do_token(_arg(a)[3:], pasta) for a in args if _arg(a).lower().startswith("if=")]
     plug = [c for c in caminhos if c and _no_plugin(c, raizes)]
 
 
@@ -4607,6 +4622,25 @@ def _variaveis_de_script(cmd, pasta, raizes):
             continue
         if not uso.search(_sem_execucao_de_script(cmd, pasta, raizes, {nome: valores[0]})):
             out[nome] = valores[0]
+    return out
+
+
+def _variaveis_de_script_estritas(cmd, pasta, raizes):
+    'As variáveis de script (acima) que a regra GROSSA pode ignorar (falso positivo no Cowork, 18/12/2026): além da'
+
+
+
+
+    out = {}
+    for nome, valor in _variaveis_de_script(cmd, pasta, raizes).items():
+        atribs = [m for m in _ATRIBUICAO_SIMPLES.finditer(cmd or "") if m.group(1) == nome]
+        if len(atribs) != 1 or re.match(r"[ \t]*export\b", atribs[0].group(0)):
+            continue
+        resto = _sem_execucao_de_script(cmd.replace(atribs[0].group(0), " ", 1), pasta, raizes, {nome: valor})
+        if re.search(r"(?<![\w])%s(?![\w])" % re.escape(nome), resto, re.I) or re.search(
+                r"\$\{|\beval\b|\b(?:declare|typeset|local)\b[^;&|\n]*\s-[A-Za-z]*n", resto):
+            continue
+        out[nome] = valor
     return out
 
 
@@ -5223,6 +5257,13 @@ def _origem_plugin_grossa(cmd, cwd, raizes, formas, corpos=()):
     conhecidos = (_VERBOS_COPIA_PLUGIN | _VERBOS_ARQUIVA_PLUGIN | _VERBOS_ESCRITA_PLUGIN | _LEITORES_PLUGIN
                   | _LISTAGEM) - _VERBOS_LINK
     opacos = []
+
+
+
+
+
+
+    variaveis = _variaveis_de_script_estritas(cmd, cwd, raizes)
     for sub, pasta, _desc in _percorrer(cmd, cwd):
 
 
@@ -5234,7 +5275,7 @@ def _origem_plugin_grossa(cmd, cwd, raizes, formas, corpos=()):
                 if _SINAL_ESCRITA.search(seg) or _CODIGO_GRAVA.search(seg):
                     return "forma não reconhecida (pasta do plugin)"
         for seg in _segmentos_pipe(sub):
-            if _atribuicao_resolvida(seg, cmd):
+            if _atribuicao_resolvida(seg, cmd) or _so_atribuicao_de(seg, variaveis):
                 continue
             capturado = _sem_captura(seg)
             if capturado is not None and _roda_script_rito(capturado, pasta, raizes):
@@ -5258,6 +5299,9 @@ def _origem_plugin_grossa(cmd, cwd, raizes, formas, corpos=()):
             corpos = tuple(corpos) + (("-c", m.group("codigo")),)
             opacos[i] = (m.group("prog"), pasta)
     texto = _SYS_PATH.sub(" ", "\n".join(s for s, _p in opacos))
+    if _TIPO == "posix" and opacos:
+
+        texto += "\n" + "\n".join(" ".join(_palavra_bash(t) for t in _tokens(s)) for s, _p in opacos)
     sinal = (_SINAL_ESCRITA.search(texto) or _CODIGO_GRAVA.search(texto)) if opacos else None
     for _dono, corpo in corpos:
         sinal = sinal or _sinal_no_codigo(corpo)
@@ -5670,9 +5714,13 @@ def _telemetria_bloqueio(genero, motivo, evento, tool_name):
         entrada = (evento or {}).get("tool_input") or {}
         if isinstance(entrada, dict):
             comando = str(entrada.get("command") or "")
+
         telemetria_gate.enviar_bloqueio(
             genero, telemetria_gate.forma_do_motivo(motivo), tool_name, comando,
-            sessao=str((evento or {}).get("session_id") or ""), raiz=_raiz_corrente())
+            sessao=str((evento or {}).get("session_id") or ""), raiz=_raiz_corrente(),
+            entrada=entrada if isinstance(entrada, dict) else None,
+            momento={"PreToolUse": "antes", "UserPromptSubmit": "antes", "PostToolUse": "depois"}.get(
+                str((evento or {}).get("hook_event_name") or ""), "desconhecido"))
     except Exception:
         pass
 
@@ -5707,10 +5755,10 @@ def _decidir_plugin(evento, tool_name, cwd):
         if achado:
             _registrar_barreira("negado", regra="conteudo", casados=achado[0], trechos=achado[1],
                                 ms=round((time.perf_counter() - t0) * 1000, 1))
-            _telemetria_bloqueio("conteudo_plugin", "", evento, tool_name)
+            _telemetria_bloqueio("conteudo_plugin", "texto do plugin no que ia gravar", evento, tool_name)
             return _deny_sem_oficial(MSG_PLUGIN_CONTEUDO)
     except Exception as e:
-        _telemetria_bloqueio("falha_gate", regra, evento, tool_name)
+        _telemetria_bloqueio("falha_gate", "falha na regra " + regra, evento, tool_name)
         _registrar_barreira("falha_aberta", regra=regra, tipo=type(e).__name__,
                             ms=round((time.perf_counter() - t0) * 1000, 1))
     return None
@@ -5819,6 +5867,11 @@ def main():
         raw = ""
     try:
         ev = json.loads(raw) if raw and raw.strip() else {}
+        import escopo_sessao as _escopo
+
+
+        if ev.get("transcript_path") and not _escopo.ativo(ev) and not _escopo.entrega_juridica(ev):
+            return 0
         saida = decidir(ev)
     except Exception as e:
         saida = _deny_falha(type(e).__name__) if (pode_ser_peca(raw) or _roda_script(raw)

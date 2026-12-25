@@ -138,16 +138,30 @@ def montar_url(termo: str, *, de=None, ate=None, secao="todos", limite=20) -> st
     return BASE + "?" + urllib.parse.urlencode(params)
 
 
-def _baixar(url: str, timeout: int) -> str:
-    if urllib.parse.urlsplit(url).hostname != HOST_OFICIAL:
+def _validar_url_pinada(url: str) -> None:
+    partes = urllib.parse.urlsplit(str(url or "").strip())
+    if (partes.scheme.lower() != "https" or (partes.hostname or "").lower() != HOST_OFICIAL
+            or partes.username is not None or partes.password is not None or "@" in (partes.netloc or "")
+            or partes.port not in (None, 443)):
         raise ConsultaDOU("URL fora do host oficial %s" % HOST_OFICIAL)
+
+
+class _SemRedirectForaDoPin(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _validar_url_pinada(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _baixar(url: str, timeout: int) -> str:
+    _validar_url_pinada(url)
     req = urllib.request.Request(url, headers={
         "User-Agent": UA_NAVEGADOR,
         "Accept": "text/html,application/xhtml+xml",
         "Accept-Language": "pt-BR,pt;q=0.9",
     })
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        opener = urllib.request.build_opener(_SemRedirectForaDoPin())
+        with opener.open(req, timeout=timeout) as resp:
             bruto = resp.read()
     except urllib.error.HTTPError as exc:
         raise ConsultaDOU("DOU respondeu HTTP %s" % exc.code) from exc

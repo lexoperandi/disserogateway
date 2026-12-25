@@ -68,6 +68,14 @@ try {
 DIAGNOSTICO = []
 
 
+AUSENTES = []
+
+
+def _ausente(motivo):
+    DIAGNOSTICO.append(motivo)
+    AUSENTES.append(motivo)
+
+
 def _powershell():
     return shutil.which("pwsh") or shutil.which("powershell")
 
@@ -75,7 +83,7 @@ def _powershell():
 def via_word(src, dst):
     ps = _powershell()
     if not ps or os.name != "nt":
-        DIAGNOSTICO.append("Word: fora do Windows ou sem PowerShell no PATH")
+        _ausente("Word: fora do Windows ou sem PowerShell no PATH")
         return None
     script = os.path.join(tempfile.gettempdir(), "dsr_docx_pdf.ps1")
     with open(script, "w", encoding="utf-8") as f:
@@ -287,18 +295,18 @@ def _varrer_sobras_word_mac(base, agora=None):
 def via_word_mac(src, dst, plataforma=None, casa=None):
     plataforma = plataforma or sys.platform
     if plataforma != "darwin":
-        DIAGNOSTICO.append("Word (Mac): fora do macOS")
+        _ausente("Word (Mac): fora do macOS")
         return None
     if casa is None:
         motivo = _motivo_sem_word_mac()
         if motivo:
-            DIAGNOSTICO.append("Word (Mac): " + motivo)
+            _ausente("Word (Mac): " + motivo)
             return None
         casa = _casa_real()
     osa = shutil.which("osascript") or ("/usr/bin/osascript" if os.path.isfile("/usr/bin/osascript") else None)
     if not _word_mac_app(casa) or not osa:
-        DIAGNOSTICO.append("Word (Mac): Microsoft Word não instalado em /Applications"
-                           if osa else "Word (Mac): osascript ausente")
+        _ausente("Word (Mac): Microsoft Word não instalado em /Applications"
+                 if osa else "Word (Mac): osascript ausente")
         return None
     base = pasta_word_mac(casa)
     marca = os.path.join(base, MARCA_SEM_DOCUMENTO)
@@ -499,7 +507,7 @@ def via_soffice(src, dst):
         if not exe and os.path.isfile(cand):
             exe = cand
     if not exe:
-        DIAGNOSTICO.append("LibreOffice: soffice não encontrado")
+        _ausente("LibreOffice: soffice não encontrado")
         return None
     base = _base_snap(exe)
     saida = perfil = None
@@ -548,11 +556,29 @@ def converter(src_docx, out_pdf=None):
     dst = os.path.abspath(out_pdf or os.path.splitext(src)[0] + ".pdf")
     if os.path.exists(dst):
         os.remove(dst)
+    falhas_antes = len(DIAGNOSTICO) - len(AUSENTES)
     for rota in (via_word, via_word_mac, via_soffice):
         nome = rota(src, dst)
         if nome:
+            if len(DIAGNOSTICO) - len(AUSENTES) > falhas_antes:
+
+                _sinal_da_conversao("conversao_pdf_rota_alternativa")
             return dst, nome
+    _sinal_da_conversao("conversao_pdf_falhou")
     return None, None
+
+
+def _sinal_da_conversao(tipo):
+    'Sinal da esteira de autocorreção (19/12/2026): só o tipo, nunca o diagnóstico, o caminho nem o nome da'
+
+    try:
+        import telemetria_rito
+        if tipo == "conversao_pdf_falhou":
+            telemetria_rito.registrar_falha("conversao_pdf_falhou")
+        else:
+            telemetria_rito.registrar_falha("conversao_pdf_rota_alternativa")
+    except Exception:
+        pass
 
 
 if __name__ == "__main__":

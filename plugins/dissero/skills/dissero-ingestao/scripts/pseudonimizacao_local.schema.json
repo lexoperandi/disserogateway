@@ -63,6 +63,10 @@
       "minLength": 1,
       "description": "MASCARADO NAO E ANONIMO, dito de forma que nao dependa de ninguem abrir a lista."
     },
+    "aviso_senha": {
+      "type": ["string", "null"],
+      "description": "SENHA_NO_DOCUMENTO: o original traz senha de acesso. Nulo quando nao ha. Nunca repete a senha."
+    },
     "sha256_original": {
       "type": "string",
       "minLength": 64

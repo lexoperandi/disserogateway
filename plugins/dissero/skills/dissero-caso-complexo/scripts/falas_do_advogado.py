@@ -474,6 +474,61 @@ def falas_da_sessao(env=None, marca=None, ancora=None, livro=None, corte=None):
     return None, None, motivo
 
 
+def conferir_frase(palavras, env=None, livro=None, ancora=None):
+    '(conferência, None) ou (None, motivo da recusa): as palavras gravadas como do advogado estão'
+
+
+
+
+
+    alvo = normalizar(palavras).strip(" .,;:!")
+    if not alvo:
+        return None, "faltam as palavras do advogado, como ele as escreveu"
+    falas, fonte, motivo = falas_da_sessao(env, None, ancora, livro)
+    if falas is None:
+        return {"estado": "nao_conferida", "fonte": None, "resposta": None,
+                "motivo": motivo or "sem registro legível da conversa"}, None
+    for f in reversed(falas):
+        if getattr(f, "origem", "digitada") not in ("digitada", "enfileirada"):
+            continue
+        if frase_inteira_da_fala(alvo, f):
+            return {"estado": "conferida", "fonte": fonte, "motivo": None,
+                    "resposta": " ".join(f.split())[:300]}, None
+    return None, ("as palavras gravadas não são uma frase inteira do que o advogado escreveu nesta conversa "
+                  "(trecho recortado de uma frase não vale); peça a decisão a ele e grave a frase dele, "
+                  "inteira, como ele a escreveu")
+
+
+
+
+
+
+_FIM_DE_FRASE = ".!"
+
+
+def frase_inteira_da_fala(alvo, fala):
+    'True se `alvo` (já normalizado, sem pontuação nas pontas) é uma frase inteira (ou uma sequência'
+
+
+
+    if not alvo or alvo.endswith("?"):
+        return False
+
+    texto = normalizar("\n".join(ln.strip() + ("" if ln.strip()[-1:] in _FIM_DE_FRASE + "?" else ".")
+                                 for ln in str(fala).splitlines() if ln.strip()))
+    i = texto.find(alvo)
+    while i >= 0:
+        antes = texto[:i].rstrip()
+        fim = i + len(alvo)
+        depois = texto[fim:].lstrip()
+        comeca = not antes or antes[-1] in _FIM_DE_FRASE + "?"
+        termina = not depois or depois[0] in _FIM_DE_FRASE
+        if comeca and termina:
+            return True
+        i = texto.find(alvo, i + 1)
+    return False
+
+
 def resposta_a_pergunta(falas, escolhe=None):
     '(fala, None) ou (None, motivo): a RESPOSTA do advogado à pergunta.'
 
