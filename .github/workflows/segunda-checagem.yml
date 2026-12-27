@@ -1,0 +1,30 @@
+# Segunda checagem gratuita (Opengrep + Trivy + Gitleaks), piloto.
+# Dormente na contencao do Actions: so workflow_dispatch, nao roda em
+# push/PR e nao consome minuto hospedado sem disparo nomeado. Promover a
+# pull_request so apos a virada do ciclo (01/01) sob o teto por repo/dia,
+# ou ao CircleCI quando ele voltar (11/01) — decisao registrada em
+# docs/segunda-checagem.md. Sem segredo, sem gasto: binarios publicos
+# pinados com sha256 conferido no script.
+name: Segunda checagem (seguranca)
+
+"on":
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: segunda-checagem-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  segunda-checagem:
+    name: Opengrep + Trivy + Gitleaks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Segunda checagem
+        run: bash scripts/segunda-checagem.sh .

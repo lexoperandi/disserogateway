@@ -1,0 +1,33 @@
+# Regras locais pinadas da segunda checagem (sem baixar regra de registro:
+# regra externa muda sem revisao). Conjunto minimo de alto sinal para
+# JavaScript/TypeScript; ampliar e revisao manual, nao automatica.
+rules:
+  - id: lex-eval
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: eval() executa texto como codigo; remova ou justifique em revisao.
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: new Function(...)
+  - id: lex-exec-interpolado
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Comando de shell com interpolacao; use execFile com argumentos separados.
+    pattern-either:
+      - pattern: exec(`...${...}...`)
+      - pattern: execSync(`...${...}...`)
+  - id: lex-inner-html
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: innerHTML com valor dinamico pode virar XSS; prefira textContent.
+    pattern: $X.innerHTML = $Y
+    metavariable-regex:
+      metavariable: $Y
+      regex: .*(\\$\\{|\\+).*
+  - id: lex-tls-desligado
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Verificacao TLS desligada; nunca em producao.
+    pattern-either:
+      - pattern: "rejectUnauthorized: false"
+      - pattern: 'NODE_TLS_REJECT_UNAUTHORIZED = "0"'
