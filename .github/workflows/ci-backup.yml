@@ -1,3 +1,17 @@
+# Frente B do redesenho de CI (aprovado por Bruno em 2026-12-29):
+# verificação pesada roda no runner efêmero isolado da VPS
+# (label disserogateway-suites-vps, JIT de uso único mintado fora da VPS pelo
+# orquestrador/validador, workspace destruído, sem token residente).
+# Hosted fica só com check leve (domínios/evidência; segunda checagem
+# segue dispatch hospedado como segunda opinião). Sem runner da VPS o
+# job espera na fila — nunca cai para hospedado sozinho. Disparo solto
+# não ganha runner: só workflow_dispatch do orquestrador, ator
+# brunoflma, repo exato e SHA exato (expected_sha == github.sha);
+# PR/fork nunca mira esta label. Allowlist repo/workflow/ator vive no
+# orquestrador (lexops-alerts, Frente A) e nasce DESABILITADA para
+# este repo até merge deste PR + prova de isolamento/egresso + run
+# real no SHA — gates de Bruno; workflow segue disabled_manually na
+# contenção até religamento nomeado. Nenhum check obrigatório muda.
 # Backup de CI (reserva dormente) — ver docs/ci-backup.md.
 # Só workflow_dispatch: nunca roda em push/PR enquanto for reserva.
 # Este repo não tem Worker nem deploy automatizado: a reserva é só
@@ -6,7 +20,11 @@ name: CI backup (verificação)
 
 on:
   workflow_dispatch:
-
+    inputs:
+      expected_sha:
+        description: "SHA exato do head a verificar (orquestrador; dispatch solto não ganha runner)"
+        required: true
+        type: string
 permissions:
   contents: read
 
@@ -17,7 +35,8 @@ concurrency:
 jobs:
   verificacao:
     name: Verificação do catálogo
-    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'lexoperandi/disserogateway' && github.actor == 'brunoflma' && github.sha == inputs.expected_sha
+    runs-on: [self-hosted, disserogateway-suites-vps]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
