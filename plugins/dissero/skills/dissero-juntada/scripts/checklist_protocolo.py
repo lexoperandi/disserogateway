@@ -81,11 +81,32 @@ _LIMITE_PARTE_DOCX = 32 * 1024 * 1024
 _RX_XML_PROIBIDO = re.compile(rb"<!\s*(?:DOCTYPE|ENTITY)\b", re.I)
 
 
+_RX_XML_ENCODING = re.compile(rb"""^\s*<\?xml[^>]*?\bencoding\s*=\s*["']([^"']*)["']""", re.I)
+_BOMS_NAO_UTF8 = (b"\xff\xfe", b"\xfe\xff", b"\x2b\x2f\x76", b"\xdd\x73\x66\x73", b"\x0e\xfe\xff",
+                  b"\xfb\xee\x28", b"\x84\x31\x95\x33")
+
+
+def _fora_do_utf8(raw):
+    'A parte não é UTF-8/ASCII. O filtro de DOCTYPE/ENTITY lê bytes ASCII: em UTF-16/32 (marca'
+
+
+    if raw.startswith(_BOMS_NAO_UTF8) or b"\x00" in raw:
+        return True
+    m = _RX_XML_ENCODING.match(raw[3:] if raw.startswith(b"\xef\xbb\xbf") else raw)
+    if m and m.group(1).strip().lower().replace(b"_", b"-") not in (b"utf-8", b"utf8", b"us-ascii", b"ascii"):
+        return True
+    try:
+        raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return True
+    return False
+
+
 def _ler_parte_segura(z, nome, limite=_LIMITE_PARTE_DOCX):
     with z.open(nome) as fh:
         raw = fh.read(limite + 1)
-    if len(raw) > limite or _RX_XML_PROIBIDO.search(raw):
-        raise ET.ParseError("parte DOCX recusada (teto ou DOCTYPE/ENTITY)")
+    if len(raw) > limite or _fora_do_utf8(raw) or _RX_XML_PROIBIDO.search(raw):
+        raise ET.ParseError("parte DOCX recusada (teto, codificação fora do UTF-8 ou DOCTYPE/ENTITY)")
     return raw
 
 

@@ -86,6 +86,65 @@ def codigo(comando):
     return cerca + " " + s + " " + cerca
 
 
+# Os campos do CONSELHO_STATUS.json que o produtor devolve em instrução de comando (`--ciclo N`,
+# `--risco`, a fase) ou em recusa. O arquivo mora na pasta do caso, onde qualquer um escreve: valor
+# fora da forma que o produtor grava é recusado na leitura (`contrato_invalido`), em vez de sair
+# impresso numa linha que o modelo vai executar. A recusa NÃO repete o valor.
+_ROTULO_DE_CAMPO = re.compile(r"[a-z_]{1,40}\Z")
+
+
+def inteiro_de_ciclo(v):
+    """O ciclo como inteiro de 1 em diante, ou None (texto, booleano, fração e negativo não são ciclo)."""
+    return v if isinstance(v, int) and not isinstance(v, bool) and v >= 1 else None
+
+
+def campos_fora_da_forma(st):
+    """Nomes dos campos de `st` que entram em comando e não têm a forma que o produtor grava.
+    Campo ausente não é erro (sessão antiga); `None` conta como ausente."""
+    if not isinstance(st, dict):
+        return []
+    ruins = []
+    if st.get("risco") is not None and st.get("risco") not in RISCOS:
+        ruins.append("risco")
+    if st.get("ciclo") is not None and inteiro_de_ciclo(st.get("ciclo")) is None:
+        ruins.append("ciclo")
+    if st.get("variante") is not None and st.get("variante") not in ("completo", "light"):
+        ruins.append("variante")
+    f = st.get("fase")
+    if f is not None and not (isinstance(f, str) and _ROTULO_DE_CAMPO.match(f)):
+        ruins.append("fase")
+    return ruins
+
+
+_FORMA_DOS_CAMPOS = ("`risco` é alto ou baixo, `ciclo` é um número inteiro de 1 em diante, `variante` é "
+                     "completo ou light e `fase` é uma palavra em minúsculas")
+
+
+def recusa_de_campos(ruins):
+    """Texto da recusa para os campos fora da forma (sem repetir o valor encontrado)."""
+    return ("o CONSELHO_STATUS.json traz valor que o produtor não grava em: " + ", ".join(ruins) + ". "
+            + _FORMA_DOS_CAMPOS + ". O arquivo foi alterado fora do conselho_sessao.py: restaure-o ou abra "
+            "a sessão de novo num arquivo novo.")
+
+
+def recusar_campos_fora_da_forma(st):
+    """Contrato (`contrato_invalido`) se `st` traz campo de comando fora da forma. É a conferência
+    de toda leitura da sessão (`_carregar` do produtor)."""
+    ruins = campos_fora_da_forma(st)
+    if ruins:
+        raise Contrato([recusa_de_campos(ruins)], "contrato_invalido")
+
+
+def onde_esta(antigo):
+    """(« (ciclo N, fase F)» para a recusa do `abrir` sobre sessão existente, N). O arquivo é lido cru:
+    com ciclo ou fase fora da forma o texto sai vazio (o valor não se repete), e N vale 1."""
+    ruins = campos_fora_da_forma(antigo)
+    nc = inteiro_de_ciclo(antigo.get("ciclo")) or 1
+    if "ciclo" in ruins or "fase" in ruins:
+        return "", nc
+    return f" (ciclo {nc}, fase {antigo.get('fase') or 'não registrada'})", nc
+
+
 # ESPELHO de `shell_seguro.FRASE_MARCADOR` e `com_frase_marcador`: o marcador vai SEM aspas no
 # comando, e a mensagem diz uma vez como trocá-lo (o teste confere que a frase é idêntica).
 FRASE_MARCADOR = ("Troque cada <marcador> pelo valor entre aspas simples; se o valor tiver apóstrofo, "
@@ -697,12 +756,47 @@ def _assentos(st):
             + sum(1 for x in [*(art.get("votos_extra") or []), *(art.get("convocados") or [])] if isinstance(x, dict)))
 
 
+# A sala da banca cabe em poucos KB; o teto barra a leitura de arquivo arbitrariamente grande.
+TETO_BANCA_ESTADO = 1024 * 1024
+
+
+def _arquivo_proprio(pasta, nome):
+    """True se `nome` é arquivo regular DA pasta: nem atalho (link simbólico ou ponto de junção) nem caminho que
+    resolve para fora dela. Arquivo só na nuvem (OneDrive) é arquivo regular e passa."""
+    caminho = os.path.join(pasta, nome)
+    try:
+        if os.path.islink(caminho) or getattr(os.path, "isjunction", lambda _c: False)(caminho):
+            return False
+        if not os.path.isfile(caminho):
+            return False
+        real = os.path.realpath(caminho)
+        return os.path.normcase(real) == os.path.normcase(os.path.join(os.path.realpath(pasta), nome))
+    except (OSError, ValueError):
+        return False
+
+
+def _ler_banca(pasta):
+    """O banca_estado.json da pasta, como dict, ou None: ausente, atalho, fora da pasta, acima do teto ou
+    ilegível. Falha fechada (quem chama responde banca_nao_aberta)."""
+    if not _arquivo_proprio(pasta, "banca_estado.json"):
+        return None
+    try:
+        with open(os.path.join(pasta, "banca_estado.json"), "rb") as fh:
+            bruto = fh.read(TETO_BANCA_ESTADO + 1)
+        if len(bruto) > TETO_BANCA_ESTADO:
+            return None
+        b = json.loads(bruto.decode("utf-8"))
+    except (OSError, ValueError):
+        return None
+    return b if isinstance(b, dict) else None
+
+
 def _pasta_da_banca(pasta):
     """A pasta da banca: a do estado do conselho ou, com a peça em subpasta, a raiz do caso (CASO_ID.json) acima
     dela. Sem raiz registrada não se sobe: a banca da pasta de cima pode ser de outro caso."""
     d = pasta
     for _ in range(4):
-        if os.path.isfile(os.path.join(d, "banca_estado.json")):
+        if _arquivo_proprio(d, "banca_estado.json"):
             return d if d == pasta or os.path.isfile(os.path.join(d, "CASO_ID.json")) else pasta
         if os.path.isfile(os.path.join(d, "CASO_ID.json")) or os.path.dirname(d) == d:
             break
@@ -714,11 +808,7 @@ def _exige_sala_do_conselho(st, passo, state):
     """Exibir pela banca: o banca_estado.json ao lado do --state na sala do conselho, com o placar, os
     assentos e o ciclo DESTA sessão (a mesma contagem do painel) e, no fim, o carimbo do resultado."""
     pasta = _pasta_da_banca(os.path.dirname(os.path.abspath(state)))
-    try:
-        with open(os.path.join(pasta, "banca_estado.json"), encoding="utf-8") as fh:
-            b = json.load(fh)
-    except (OSError, ValueError):
-        b = None
+    b = _ler_banca(pasta)
     if not isinstance(b, dict) or b.get("v") != 1:
         raise Contrato(["sem banca aberta (banca_estado.json ao lado do estado do conselho): exiba o painel "
                         "pela reserva"], "banca_nao_aberta")
@@ -734,12 +824,17 @@ def _exige_sala_do_conselho(st, passo, state):
     cont = b.get("contadores") if isinstance(b.get("contadores"), dict) else {}
     errado = [k for k, v in certo.items() if cont.get(k) != v]
     if errado:
+        # só número inteiro entra na linha: `ap`, `dv` e os assentos são contados aqui, e o ciclo vem do
+        # status (conferido na leitura; conferido de novo antes de imprimir)
+        nc = inteiro_de_ciclo(certo["ciclo"])
+        opcoes = (f"--votos-aprovar {int(ap)} --votos-devolver {int(dv)} --assentos {int(certo['assentos'])}"
+                  + (f" --ciclo {nc}" if nc is not None else ""))
         raise Contrato([f"a sala do conselho não mostra o placar desta sessão ({', '.join(errado)}): rode "
-                        f"'banca_visual.py conselho' com --votos-aprovar {ap} --votos-devolver {dv} --assentos "
-                        f"{certo['assentos']} --ciclo {certo['ciclo']} e declare de novo"], "banca_placar_divergente")
+                        f"'banca_visual.py conselho' com {codigo(opcoes)} e declare de novo"],
+                       "banca_placar_divergente")
 
 
 # Tudo o que o principal usa, inclusive os nomes com sublinhado (o `import *` os pularia).
 __all__ = [_n for _n, _v in list(globals().items())
            if not _n.startswith("__") and type(_v) is not type(sys)]
-# selo dsr: sha256=2177251a1edb8c8a3712ac76e78dd39c7249a0c1ee21f40d6cd1f3f4a64e1cb4
+# selo dsr: sha256=a694974b61b0417328b6e883aecd49f932f629700f14ea7567c7d835700e5374

@@ -148,6 +148,9 @@ ESTADO_TRECHO_NAO_CONFIRMADO = "trecho_nao_confirmado"
 ESTADO_IDENTIDADE_AMBIGUA = "identidade_ambigua"
 ESTADO_FONTE_INDISPONIVEL = "fonte_indisponivel"
 ESTADO_SEM_RESULTADO = "sem_resultado"
+
+
+ESTADO_TRECHO_COM_OMISSAO = "trecho_com_omissao_a_conferir"
 ESTADOS_CONFERENCIA = {
     ESTADO_TRECHO_VERIFICADO: ("CONFIRMADO", ("",)),
     ESTADO_IDENTIDADE_CONFERIDA: ("CONFIRMADO", ("",)),
@@ -156,6 +159,7 @@ ESTADOS_CONFERENCIA = {
     ESTADO_IDENTIDADE_AMBIGUA: ("PARCIAL", (MOTIVO_CANDIDATOS,)),
     ESTADO_FONTE_INDISPONIVEL: ("INDISPONIVEL", (MOTIVO_INDISPONIVEL,)),
     ESTADO_SEM_RESULTADO: ("INDISPONIVEL", (MOTIVO_FORA_DO_RECORTE,)),
+    ESTADO_TRECHO_COM_OMISSAO: ("NAO_CONFIRMADO", (MOTIVO_TRECHO_NAO_CONFIRMADO,)),
 }
 ROTULO_ESTADO = {
     ESTADO_TRECHO_VERIFICADO: "trecho verificado no inteiro teor oficial",
@@ -165,6 +169,7 @@ ROTULO_ESTADO = {
     ESTADO_IDENTIDADE_AMBIGUA: "identidade ambígua (mais de um julgado casa com a citação)",
     ESTADO_FONTE_INDISPONIVEL: "fonte oficial indisponível (bloqueio ou erro temporário)",
     ESTADO_SEM_RESULTADO: "sem resultado na busca (não prova que o julgado não exista)",
+    ESTADO_TRECHO_COM_OMISSAO: "inteiro teor lido; o corte da transcrição omite trecho a conferir",
 }
 
 
@@ -3020,7 +3025,8 @@ def _validar_veredito(v, tipo, fontes, ref=None, ocorrencias=None, anot=None, tr
                 erros.append(f"{rot}: o estado da conferência {est} não convive com esse veredito e esse motivo")
             if est == ESTADO_TRECHO_VERIFICADO and not _s(transcricao):
                 erros.append(f"{rot}: trecho verificado exige o trecho que a peça transcreve")
-            if est in (ESTADO_TRECHO_VERIFICADO, ESTADO_IDENTIDADE_CONFERIDA, ESTADO_TRECHO_NAO_CONFIRMADO) \
+            if est in (ESTADO_TRECHO_VERIFICADO, ESTADO_IDENTIDADE_CONFERIDA, ESTADO_TRECHO_NAO_CONFIRMADO,
+                       ESTADO_TRECHO_COM_OMISSAO) \
                     and _tipo_evidencia(v) not in EVIDENCIA_ORIGINAL:
                 erros.append(f"{rot}: o estado {est} exige o inteiro teor oficial lido (o original ou a íntegra "
                              "do acervo)")
@@ -4112,6 +4118,10 @@ FRASE_TEOR_FORA_DO_LOTE = ("o julgado {r} foi localizado na fonte oficial (metad
                            "do protocolo")
 FRASE_TRECHO_NAO_CONFIRMADO = ("o inteiro teor oficial do julgado {r} foi lido e não sustenta o trecho citado{d}: "
                                "corrija a transcrição ou retire-a antes do protocolo")
+FRASE_TRECHO_COM_OMISSAO = ("o inteiro teor oficial do julgado {r} foi lido e traz as partes transcritas, mas o corte "
+                            "da transcrição omite trecho que pode mudar o sentido{d}: confira o trecho omitido "
+                            "antes do protocolo; se o corte não muda o sentido da passagem, a transcrição pode "
+                            "ficar como está; se muda, ajuste-a")
 FRASE_SEM_RESULTADO = ("a busca na fonte oficial não trouxe resultado para o julgado {r}{c}: isso não prova que ele "
                        "não exista; confira a referência antes do protocolo")
 
@@ -4134,6 +4144,10 @@ def _frase_do_veredito(r, v, tipo=None):
     est = v.get("estado_conferencia")
     if est == ESTADO_TEOR_FORA_DO_LOTE and ve == "PARCIAL":
         return FRASE_TEOR_FORA_DO_LOTE.format(r=r)
+    if est == ESTADO_TRECHO_COM_OMISSAO and ve == "NAO_CONFIRMADO":
+        omitidos = [_ao_advogado(d, "fonte") for d in (v.get("divergencias") or [])[:3] if isinstance(d, dict)]
+        d = "; ".join(f"o corte omite «{_cortar(o, 160)}»" for o in omitidos if o)
+        return FRASE_TRECHO_COM_OMISSAO.format(r=r, d=f" ({d})" if d else "")
     if est == ESTADO_TRECHO_NAO_CONFIRMADO or (ve == "NAO_CONFIRMADO" and v.get("motivo") == MOTIVO_TRECHO_NAO_CONFIRMADO):
         d = _divergencias_ao_advogado(v)
         return FRASE_TRECHO_NAO_CONFIRMADO.format(r=r, d=f" ({d})" if d else "")
@@ -4674,6 +4688,20 @@ def _resolver(caminho, base):
     return c if os.path.isabs(c) else os.path.join(os.path.abspath(base or "."), c)
 
 
+
+
+_TETO_PARTE_DOCX = 32 * 1024 * 1024
+
+
+def _ler_parte_docx(z, nome, teto=_TETO_PARTE_DOCX):
+    """Os bytes da parte `nome` do zip aberto, lidos só até o teto; acima dele, ValueError."""
+    with z.open(nome) as fh:
+        dados = fh.read(teto + 1)
+    if len(dados) > teto:
+        raise ValueError(f"a parte {nome} do .docx passa do teto de {teto // (1024 * 1024)} MiB descomprimidos")
+    return dados
+
+
 def ler_redacao(caminhos, base):
     'A LEITURA CANÔNICA da redação: a única forma de transformar o artefato da redação em texto'
 
@@ -4700,10 +4728,10 @@ def ler_redacao(caminhos, base):
             if ext == ".docx":
                 import zipfile
                 with zipfile.ZipFile(alvo) as z:
-                    doc = _texto_do_document_xml(z.read("word/document.xml").decode("utf-8"))
+                    doc = _texto_do_document_xml(_ler_parte_docx(z, "word/document.xml").decode("utf-8"))
 
                     nomes = set(z.namelist())
-                    notas = [_texto_do_document_xml(z.read(n).decode("utf-8"))
+                    notas = [_texto_do_document_xml(_ler_parte_docx(z, n).decode("utf-8"))
                              for n in ("word/footnotes.xml", "word/endnotes.xml") if n in nomes]
                 textos.append((chr(10) * 2).join([doc] + [t for t in notas if t.strip()]))
             elif ext in (".md", ".txt"):

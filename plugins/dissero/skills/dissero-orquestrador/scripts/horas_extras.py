@@ -77,6 +77,10 @@ FONTES_TEMA9 = (
      "trecho": TRECHO_TESE_TEMA9,
      "sha256": "5ecfd9107af3c5b28d2d64eae498d01d04dbbe7d5f5fc49fd0d5f93040abd5c8", "conferida_em": "2026-12-09"},
 )
+
+
+
+PRIMEIRA_COMPETENCIA_DA_REGRA_NOVA = dt.date(2026, 12, 1)
 AVISO_CADEIA = "O motor não escolhe divisor, adicional, regra noturna, natureza do intervalo, DSR ou cadeia de reflexos."
 AVISO_CADEIA_TEMA9 = (
     "O motor não escolhe divisor, adicional, regra noturna, natureza do intervalo nem DSR. A cadeia "
@@ -590,6 +594,15 @@ def calcular(pedido: Any, *, hoje: dt.date | None = None, agora: dt.datetime | N
     if request_errors:
         raise HorasExtrasError("pedido_invalido", request_errors)
     assert isinstance(pedido, Mapping)
+    regra_nova = [m["competencia"][:7] for m in pedido["months"]
+                  if dt.date.fromisoformat(m["competencia"]) >= PRIMEIRA_COMPETENCIA_DA_REGRA_NOVA]
+    if regra_nova:
+        raise HorasExtrasError("competencia_regra_nova", (
+            f"fora desta conta: {', '.join(regra_nova)}. Desde 16/12/2026 valem a Emenda Constitucional 141 e a "
+            "Portaria MTE 2.041/2026, com outro limite semanal, outro divisor e outro reflexo no repouso, e este "
+            "motor só calcula pela regra anterior. Tire esses meses do pedido, calcule até 2026-11 e deixe o restante "
+            "como ==[COMPLETAR]==, para o advogado apurar; não refaça a conta à mão. Dezembro de 2026 fica inteiro "
+            "pendente, e as horas de 1 a 15 continuam devidas, pela regra anterior"))
     tema9 = pedido["tema9_tst"] if usa_tema9 else None
     if tema9 is not None:
         _conferir_tema9(tema9, pedido["months"])

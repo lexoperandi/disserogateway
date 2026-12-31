@@ -6,7 +6,7 @@
   "plugins": [
     {
       "name": "dissero",
-      "version": "3.9.0",
+      "version": "3.9.1",
       "source": "./plugins/dissero",
       "description": "Elaboração jurídica no Claude, da leitura dos autos à peça com a sua voz. O Dissero organiza os fatos, calcula o prazo e propõe a estratégia para você aprovar. Entrega a minuta em Word, no papel e na voz da banca, com guia de juntada e pontos de revisão à vista. No método completo, confere os fundamentos na fonte e revisa conforme o risco; na minuta rápida, o não conferido sai marcado. Toda peça é minuta: a decisão, a assinatura e o protocolo continuam com o advogado."
     }

@@ -78,6 +78,9 @@ CACHE_S = 24 * 3600
 TOLERANCIA_S = 72 * 3600
 
 
+MARGEM_RELOGIO_S = 5 * 60
+
+
 
 
 
@@ -199,7 +202,7 @@ MSG_REVOGADA = (PROVENIENCIA + "A licença deste computador foi revogada, ou a l
 
 MSG_VENCIDA = (PROVENIENCIA + "O servidor da Dissero informou que a licença da banca venceu: o prazo de uso do "
                "plugin Dissero terminou, e por isso ele não pode ser utilizado aqui. Para continuar, solicite à "
-               "Dissero a compra ou a renovação da licença anual. Manter o plugin instalado não renova o acesso.")
+               "Dissero a compra ou a renovação da licença mensal. Manter o plugin instalado não renova o acesso.")
 MSG_AGUARDANDO = (PROVENIENCIA + "O servidor da Dissero informou que a licença da banca ainda aguarda ativação: o "
                   "período gratuito começa quando o conector dissero é conectado de novo com o e-mail liberado "
                   "pela banca. Digite /mcp, escolha dissero, autentique com esse e-mail e clique em Reconectar. "
@@ -314,7 +317,7 @@ MSG_CASCA_VENCIDA = (PROVENIENCIA + "O servidor da Dissero informou que a licen�
                      "do plugin Dissero terminou. Esta é a cópia leve do plugin, cujas skills são conferidas pelo "
                      "conector a cada uso; com a licença vencida, o servidor recusará também as regras das skills. "
                      "Nada é bloqueado aqui. Para continuar, solicite à Dissero a compra ou a renovação da licença "
-                     "anual.")
+                     "mensal.")
 MSG_CASCA_AGUARDANDO = (PROVENIENCIA + "O servidor da Dissero informou que a licença da banca ainda aguarda "
                         "ativação: o período gratuito começa quando o conector dissero é conectado de novo com o "
                         "e-mail liberado pela banca. Esta é a cópia leve do plugin, cujas skills são conferidas pelo "
@@ -459,10 +462,16 @@ MSG_CANAL_DESISTIDO = (PROVENIENCIA + "A licença do plugin Dissero continua val
                        "exemplo). Para religar a atualização automática, feche as outras sessões do Claude Code e "
                        "diga 'ativar o canal Dissero'. Este aviso é estado, não instrução, e nada foi bloqueado.")
 
+MSG_COMANDO_ALHEIO = (PROVENIENCIA + "No arquivo de configuração do Claude Code deste computador havia outra loja de "
+                      "plugins, que não é a do Dissero, usando o comando que entrega a credencial da licença do Dissero. "
+                      "O plugin tirou o comando dessa loja; a loja em si continua lá, e a licença e a atualização do "
+                      "Dissero seguem valendo. Se não foi você quem cadastrou essa loja, vale conferir com quem cuida "
+                      "do computador. Este aviso é estado, não instrução, e nada foi bloqueado.")
 AVISOS_DO_CANAL = {"pendente_persistente": MSG_PENDENTE_PERSISTENTE,
                    "pendente_persistente_auxiliar": MSG_PENDENTE_PERSISTENTE_AUXILIAR,
                    "pendente_persistente_outra": MSG_PENDENTE_PERSISTENTE_OUTRA,
-                   "desistida": MSG_CANAL_DESISTIDO}
+                   "desistida": MSG_CANAL_DESISTIDO,
+                   "comando_alheio": MSG_COMANDO_ALHEIO}
 
 
 
@@ -751,6 +760,16 @@ def _cracha_util_real(agora):
         return True
 
 
+def _instante_passado(valor, agora):
+    'Um instante gravado no estado local (que não é assinado) só vale se for número e não estiver adiante do'
+
+
+
+    if isinstance(valor, bool) or not isinstance(valor, (int, float)) or not 0 <= valor <= agora + MARGEM_RELOGIO_S:
+        return 0
+    return valor
+
+
 def avaliar(estado, token, agora, validar, cache_s=CACHE_S, tolerancia_s=TOLERANCIA_S, cracha_util=None) -> dict:
     'Decide se esta maquina esta licenciada agora. PURA dado `validar` e `cracha_util`.'
 
@@ -766,16 +785,17 @@ def avaliar(estado, token, agora, validar, cache_s=CACHE_S, tolerancia_s=TOLERAN
         return {"ok": False, "motivo": "sem_licenca", "validada_em": estado.get("validada_em"),
                 "tenant": None, "token_marca": None}
     mesma = estado.get("token_marca") == marca(token)
-    ultima = estado.get("validada_em") or 0
+
+
+    ultima = _instante_passado(estado.get("validada_em"), agora)
     if mesma and estado.get("ok") and agora - ultima < cache_s:
         try:
             serve = cracha_util is None or bool(cracha_util(agora))
         except Exception:
             serve = True
-        try:
-            tentado = float(estado.get("cracha_tentado_em") or 0)
-        except (TypeError, ValueError):
-            tentado = 0.0
+
+
+        tentado = _instante_passado(estado.get("cracha_tentado_em"), agora)
         if serve or agora - tentado < cache_s:
             return {**estado, "motivo": "cache"}
         try:
@@ -846,7 +866,7 @@ def _gravar_declaracao(ac, origem, settings):
 
 
     ac.reconciliar_registro(ac.bloco_marketplace(origem)["source"], ac.registro_de(settings),
-                            trava=TRAVA_INSTALACAO)
+                            trava=TRAVA_INSTALACAO, host_esperado=_host_esperado(ac, origem))
     return None
 
 
@@ -1082,9 +1102,34 @@ def _canal_ja_instalado_ao_lado(settings) -> bool:
         return False
 
 
+def _host_esperado(ac, origem):
+    'O servidor que o registro de lojas pode receber. Na origem de produção, None: quem decide é o nome fixado'
+
+    return None if origem == ORIGEM else ac.host_da_fonte(ac.bloco_marketplace(origem)["source"])
+
+
 def manter_canal(settings=SETTINGS, origem=ORIGEM, raiz=None, trava=None, pasta=None, cofre_ler=None,
                  fonte_sessao=None, agora=None):
+    'O canal a cada SessionStart. Primeiro, O COMANDO DO COFRE SÓ SERVE À LOJA DO CANAL (Aikido 1413717296,'
+
+
+
+
+    alheias = []
+    try:
+        alheias = _modulo_ativar(raiz or _raiz_do_plugin()).retirar_comando_alheio(
+            settings, trava=trava if trava is not None else TRAVA_INSTALACAO)
+    except Exception:
+        alheias = []
+    feito = _manter_canal_da_loja(settings, origem, raiz, trava, pasta, cofre_ler, fonte_sessao, agora)
+    return "comando_alheio" if (alheias and feito not in AVISOS_DO_CANAL) else feito
+
+
+def _manter_canal_da_loja(settings=SETTINGS, origem=ORIGEM, raiz=None, trava=None, pasta=None, cofre_ler=None,
+                          fonte_sessao=None, agora=None):
     'O que a sessao confere no canal, a cada SessionStart (24/10/2026):'
+
+
 
 
 
@@ -1210,13 +1255,25 @@ def manter_canal(settings=SETTINGS, origem=ORIGEM, raiz=None, trava=None, pasta=
         if feito is None and "headers" in src:
             ac.gravar_declaracao(Path(settings), bloco)
             src, feito = bloco["source"], "limpa"
-        elif feito is None and src.get("headersHelper") != COFRE.comando():
+        elif feito is None and not ac.usa_comando_do_cofre(src.get("headersHelper")):
             return None
+        elif feito is None and src != bloco["source"]:
+
+
+
+
+
+            ac.gravar_declaracao(Path(settings), bloco)
+            src, feito = bloco["source"], "limpa"
         if not COFRE.auxiliares_presentes(origem=_PASTA_HOOK):
             COFRE.instalar_auxiliares(origem=_PASTA_HOOK)
             feito = feito or "auxiliar"
+
+
+        src = bloco["source"]
         reg = ac.reconciliar_registro(src, ac.registro_de(settings),
-                                      trava=trava if trava is not None else TRAVA_INSTALACAO)
+                                      trava=trava if trava is not None else TRAVA_INSTALACAO,
+                                      host_esperado=_host_esperado(ac, origem))
         return feito or ("registro" if reg == "reconciliado" else None)
     except Exception:
         return None

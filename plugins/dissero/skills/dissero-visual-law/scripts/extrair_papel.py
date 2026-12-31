@@ -768,6 +768,10 @@ _RX_XML_PROIBIDO = re.compile(rb"<!\s*(?:DOCTYPE|ENTITY)\b", re.I)
 
 
 def _xml_seguro(raw):
+
+
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff") or b"\x00" in raw:
+        raise ET.ParseError("XML em codificação não UTF-8 (UTF-16/UTF-32 ou byte nulo) recusado")
     if _RX_XML_PROIBIDO.search(raw):
         raise ET.ParseError("XML com DOCTYPE/ENTITY recusado")
     return ET.fromstring(raw)

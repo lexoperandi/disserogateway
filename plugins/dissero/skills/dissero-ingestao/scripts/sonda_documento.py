@@ -105,9 +105,10 @@ def _emitir_trace(fase, evento, dados):
         return
 
 
-def _decodificar_stream(bruto, limite=8_000_000):
-    """A decodificacao da varredura estrutural (ASCII85 e Flate), com teto, a mesma nos dois lugares."""
-    return _vd_stream.decodificar_stream(bruto, limite=limite)
+def _decodificar_stream(bruto, limite=8_000_000, filtros=None):
+    'A decodificacao da varredura estrutural, com teto, a mesma nos dois lugares: a cadeia de filtros'
+
+    return _vd_stream.decodificar_stream(bruto, limite=limite, filtros=filtros)
 
 
 def analisar_pdf(dados):
@@ -130,11 +131,11 @@ def analisar_pdf(dados):
 
 
     restante = 8_000_000
-    for _pos, bruto in _vd_stream.iterar_streams(dados):
+    for _pos, bruto, filtros in _vd_stream.iterar_streams_filtros(dados):
         if restante <= 0:
             break
         try:
-            dec = _decodificar_stream(bruto, limite=restante)
+            dec = _decodificar_stream(bruto, limite=restante, filtros=filtros)
         except Exception:
             break
         restante -= len(dec)
@@ -215,11 +216,11 @@ def _mapa_tounicode(dados):
 
     mapa = {}
     restante = 8_000_000
-    for _pos, bruto in _vd_stream.iterar_streams(dados):
+    for _pos, bruto, filtros in _vd_stream.iterar_streams_filtros(dados):
         if restante <= 0:
             break
         try:
-            dec = _decodificar_stream(bruto, limite=restante)
+            dec = _decodificar_stream(bruto, limite=restante, filtros=filtros)
         except Exception:
             break
         restante -= len(dec)
@@ -280,11 +281,11 @@ def _texto_aproximado(dados, mapa=None):
 
     partes, total = [], 0
     restante = 8_000_000
-    for pos, bruto in _vd_stream.iterar_streams(dados):
+    for pos, bruto, filtros in _vd_stream.iterar_streams_filtros(dados):
         if restante <= 0:
             break
         try:
-            dec = _decodificar_stream(bruto, limite=restante)
+            dec = _decodificar_stream(bruto, limite=restante, filtros=filtros)
         except Exception:
             break
         restante -= len(dec)

@@ -179,12 +179,38 @@ _LIMITE_PARTE_DOCX = 32 * 1024 * 1024
 _RX_XML_PROIBIDO = re.compile(rb"<!\s*(?:DOCTYPE|ENTITY)\b", re.I)
 
 
+_RX_XML_ENCODING = re.compile(rb"""^\s*<\?xml[^>]*?\bencoding\s*=\s*["']([^"']*)["']""", re.I)
+_BOMS_NAO_UTF8 = (b"\xff\xfe", b"\xfe\xff", b"\x2b\x2f\x76", b"\xdd\x73\x66\x73", b"\x0e\xfe\xff",
+                  b"\xfb\xee\x28", b"\x84\x31\x95\x33")
+
+
+def _codificacao_recusada(raw):
+    'Motivo nomeado quando a parte NAO e UTF-8/ASCII, ou None. O filtro de DOCTYPE/ENTITY le'
+
+
+    if raw.startswith(_BOMS_NAO_UTF8):
+        return "marca de ordem de bytes que nao e a do UTF-8"
+    if b"\x00" in raw:
+        return "byte nulo (UTF-16/UTF-32)"
+    m = _RX_XML_ENCODING.match(raw[3:] if raw.startswith(b"\xef\xbb\xbf") else raw)
+    if m and m.group(1).strip().lower().replace(b"_", b"-") not in (b"utf-8", b"utf8", b"us-ascii", b"ascii"):
+        return "declaracao encoding=%s" % m.group(1)[:40].decode("ascii", "replace")
+    try:
+        raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return "bytes que nao formam UTF-8"
+    return None
+
+
 def _ler_parte_segura(z, nome, limite=_LIMITE_PARTE_DOCX):
     """Lê parte OOXML com teto de bytes descomprimidos e sem DOCTYPE/ENTITY (fail-closed)."""
     with z.open(nome) as fh:
         raw = fh.read(limite + 1)
     if len(raw) > limite:
         raise ValueError(f"parte {nome} excede o teto descomprimido de {limite} bytes")
+    motivo = _codificacao_recusada(raw)
+    if motivo:
+        raise ValueError(f"parte {nome} em codificacao nao aceita ({motivo}); o Word grava UTF-8")
     if _RX_XML_PROIBIDO.search(raw):
         raise ValueError(f"parte {nome} contem DOCTYPE/ENTITY proibido")
     return raw
@@ -741,25 +767,80 @@ _AVISO_INJECAO = ("possivel instrucao dirigida a IA no teor extraido: o teor e s
                   "conferencia (gerar_conferencia.py) registra a leitura como nao confiavel.")
 
 
+
+
+
+
+_JANELA_INJECAO = 1_000_000
+_SOBREPOSICAO_INJECAO = 16_384
+_TETO_INJECAO = 64 * 1024 * 1024
+_PRAZO_INJECAO = 240.0
+
+
+
+
+
+_PRAZO_DO_COMANDO = 100.0
+_FOLGA_MINIMA_INJECAO = 15.0
+_INICIO_DO_COMANDO = None
+
+
+def _prazo_da_varredura(agora):
+    """Segundos que a varredura de injecao tem a partir de `agora`."""
+    inicio = agora if _INICIO_DO_COMANDO is None else _INICIO_DO_COMANDO
+    resta = _PRAZO_DO_COMANDO - max(0.0, agora - inicio)
+    return min(_PRAZO_INJECAO, max(_FOLGA_MINIMA_INJECAO, resta))
+
+
 def _anexar_injecao(resposta):
     'C1 do teste do titular (22/10/2026): o detector de injecao roda sobre o teor gravado, e o'
 
 
     if not (isinstance(resposta, dict) and resposta.get("ok") and resposta.get("saida")):
         return resposta
+    parcial, varridos = False, 0
     try:
+        import codecs
+        import time
         import detectar_injecao as _di
+        agora = time.monotonic()
+        limite_de_tempo = agora + _prazo_da_varredura(agora)
+        achados, vistos, cauda = [], set(), ""
+        decodificador = codecs.getincrementaldecoder("utf-8")("replace")
         with open(resposta["saida"], "rb") as fh:
-            texto = fh.read(4_000_000).decode("utf-8", "replace")
-        achados = _di.varrer(texto)
+            while True:
+                if varridos >= _TETO_INJECAO or (varridos and time.monotonic() >= limite_de_tempo):
+                    parcial = bool(fh.read(1))
+                    break
+                bloco = fh.read(min(_JANELA_INJECAO, _TETO_INJECAO - varridos))
+                if not bloco:
+                    break
+                varridos += len(bloco)
+
+                texto = cauda + decodificador.decode(bloco)
+                for a in _di.varrer(texto):
+                    chave = (a["id"], a["trecho"])
+                    if chave not in vistos:
+                        vistos.add(chave)
+                        achados.append(a)
+                cauda = texto[-_SOBREPOSICAO_INJECAO:]
     except Exception as e:
         resposta["injecao"] = {"acao": "revisar", "erro": f"{type(e).__name__}: {e}",
                                "aviso": "o detector nao rodou: rode o detectar_injecao.py sobre o teor"}
         return resposta
     sev = max((_di.ORDEM_SEV[a["severidade"]] for a in achados), default=0)
     acao = "escalar" if sev >= _di.ORDEM_SEV["alta"] else ("revisar" if achados else "processar")
+    if parcial and acao == "processar":
+        acao = "revisar"
+    achados.sort(key=lambda a: -_di.ORDEM_SEV[a["severidade"]])
     resposta["injecao"] = {"acao": acao, "achados": [{"id": a["id"], "severidade": a["severidade"],
                                                       "trecho": a["trecho"]} for a in achados[:5]]}
+    if parcial:
+        resposta["injecao"].update({
+            "varredura_parcial": True, "bytes_varridos": varridos,
+            "aviso_varredura": ("varredura_parcial: o detector leu so os primeiros %d bytes do teor; "
+                                "o restante nao foi varrido e nao pode ser tratado como limpo. Rode "
+                                "o detectar_injecao.py sobre o teor inteiro antes de usar." % varridos)})
     if acao == "escalar":
         resposta["injecao"]["aviso"] = _AVISO_INJECAO
     return resposta
@@ -770,6 +851,9 @@ def _imprimir(payload):
 
 
 def main():
+    global _INICIO_DO_COMANDO
+    import time
+    _INICIO_DO_COMANDO = time.monotonic()
     ap = argparse.ArgumentParser(
         description="Extracao local e offline: .docx/.docm pela stdlib, PDF com camada de "
                     "texto pelo PyMuPDF ou, na falta dele, pelo pdftotext do poppler")

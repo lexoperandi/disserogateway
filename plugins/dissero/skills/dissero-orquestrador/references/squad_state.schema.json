@@ -62,7 +62,8 @@
           "rota": {"enum": ["local", "remota"]},
           "autorizado_remoto": {"type": "boolean"},
           "retencao": {"type": "string"},
-          "registrado_em": {"type": "string"}
+          "registrado_em": {"type": "string"},
+          "sha256": {"type": "string"}
         }
       }
     },

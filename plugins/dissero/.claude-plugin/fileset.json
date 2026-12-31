@@ -67,6 +67,7 @@
 "hooks/prov_subagente.sh",
 "hooks/registro_falas.py",
 "hooks/registro_falas.sh",
+"hooks/reserva_cota.py",
 "hooks/shell_seguro.py",
 "hooks/superficie.py",
 "hooks/telemetria_gate.py",

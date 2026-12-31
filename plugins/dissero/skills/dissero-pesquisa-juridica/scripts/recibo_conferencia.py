@@ -39,6 +39,7 @@ import json
 import os
 import re
 from datetime import datetime, timezone
+from itertools import combinations
 
 import ed25519_verificar
 
@@ -59,6 +60,31 @@ RESULTADOS_RECIBO = ("confere", "nao_confere", "pendente")
 
 
 ORIGENS = ("maquina", "pessoa")
+
+
+
+
+
+
+
+
+
+
+
+VERSAO_CONTEUDO = 2
+
+
+EXIGE_VERSAO_2 = True
+
+_CITACAO_V2 = (("data", "judgment_date"), ("dispositivo", "provision"),
+               ("identificador", "identifier"), ("norma_data", "norm_date"),
+               ("norma_numero", "norm_number"), ("norma_tipo", "norm_type"),
+               ("numero", "case_number"), ("orgao_julgador", "orgao_julgador"),
+               ("relator", "rapporteur"), ("situacao", "status"), ("tribunal", "court"),
+               ("vigencia", "validity"))
+
+
+CADASTRO_COMPLETAVEL = ("citation.status", "citation.identifier", "situacao_tema")
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -193,10 +219,12 @@ def verificar_envelope(envelope, chave):
                      and _HEX64.match(_texto(i.get("sha256")))
                      and i.get("resultado") in RESULTADOS_RECIBO
                      and _autoria_bem_formada(i) and _origem_bem_formada(i, final)
+                     and versao_do_conteudo(i)
                      for i in itens)
              and all(isinstance(i, dict) and _texto(i.get("id"))
                      and _HEX64.match(_texto(i.get("sha256")))
                      and _autoria_bem_formada(i) and _origem_bem_formada(i, final)
+                     and versao_do_conteudo(i)
                      for i in pendentes))
     if not forma:
         raise ErroRecibo("RECIBO_FORA_DO_FORMATO",
@@ -281,7 +309,7 @@ def sha256_inteiro_teor(achado):
 
 
 def conteudo(rotulo, citacao, texto_peca, endereco, documento, inteiro_teor=""):
-    '(conteúdo, sha256) do item como a tela o mostra; o mesmo cálculo de `conteudoDoItem` no'
+    '(conteúdo, sha256) do item pelo cálculo de antes da versão 2 (não muda um byte: os recibos já'
 
 
 
@@ -305,13 +333,88 @@ def conteudo(rotulo, citacao, texto_peca, endereco, documento, inteiro_teor=""):
     return corpo, hashlib.sha256(canonico(corpo)).hexdigest()
 
 
+def conteudo_v2(rotulo, achado, endereco, documento, inteiro_teor="", em_branco=()):
+    '(conteúdo, sha256) na versão 2: o de `conteudo` mais a força do precedente, a natureza, a'
+
+
+
+    citacao = achado.get("citation") if isinstance(achado.get("citation"), dict) else {}
+
+    def campo(caminho, valor):
+        return "" if caminho in em_branco else _texto(valor)
+    corpo = {
+        "autoridade": _texto(achado.get("authority")),
+        "citacao": {chave: campo("citation." + origem, citacao.get(origem))
+                    for chave, origem in _CITACAO_V2},
+        "conteudo_v": VERSAO_CONTEUDO,
+        "documento": documento or "",
+        "endereco": endereco or "",
+        "natureza": _texto(achado.get("nature")),
+        "rotulo": rotulo,
+        "situacao_tema": campo("situacao_tema", achado.get("situacao_tema")),
+        "texto": _texto(achado.get("syllabus_literal")),
+    }
+    if inteiro_teor:
+        corpo["inteiro_teor"] = inteiro_teor
+    return corpo, hashlib.sha256(canonico(corpo)).hexdigest()
+
+
+def versao_do_conteudo(item):
+    """1 (cálculo de antes, com ou sem a marca), 2, ou 0 para versão que esta cópia não conhece."""
+    v = item.get("conteudo_v", 1)
+    if "sha256_anterior" in item and not _HEX64.match(_texto(item["sha256_anterior"])):
+        return 0
+    return v if type(v) is int and v in (1, VERSAO_CONTEUDO) else 0
+
+
+def conferido_na_tela_anterior(item):
+    'O servidor já conhecia a versão 2, este item foi conferido pelo cálculo de antes, e a'
+
+    return EXIGE_VERSAO_2 and "conteudo_v" in item and versao_do_conteudo(item) == 1
+
+
+def casar(item, achado, rotulo, endereco, documento):
+    'True quando o item ASSINADO do recibo é deste achado como ele está agora, pelo cálculo da'
+
+
+    alvo, inteiro = _texto(item.get("sha256")), sha256_inteiro_teor(achado)
+    versao = versao_do_conteudo(item)
+    if versao == 1:
+        return alvo == conteudo(rotulo, achado.get("citation"), achado.get("syllabus_literal"),
+                                endereco, documento, inteiro)[1]
+    if versao != VERSAO_CONTEUDO:
+        return False
+    registros = achado.get("cadastro_completado")
+    marcados = [r.get("campo") for r in registros if isinstance(r, dict)] \
+        if isinstance(registros, list) else []
+    campos = [c for c in CADASTRO_COMPLETAVEL if c in marcados]
+    return any(alvo == conteudo_v2(rotulo, achado, endereco, documento, inteiro, branco)[1]
+               for n in range(len(campos) + 1) for branco in combinations(campos, n))
+
+
+def alcanca_para_tirar(item, achado, rotulo, endereco, documento):
+    'O «não confere» e o «pendente» alcançam este achado (30/12/2026)? Além do que `casar` aceita,'
+
+
+
+
+    if casar(item, achado, rotulo, endereco, documento):
+        return True
+    if versao_do_conteudo(item) != VERSAO_CONTEUDO:
+        return False
+    anterior = _texto(item.get("sha256_anterior"))
+    return not anterior or anterior == conteudo(
+        rotulo, achado.get("citation"), achado.get("syllabus_literal"), endereco, documento,
+        sha256_inteiro_teor(achado))[1]
+
+
 def rotulo_do_documento(rotulo, arquivo):
     """Rótulo do julgado ancorado no inteiro teor dos autos: diz à pessoa qual arquivo comparar."""
     return f"{rotulo} (inteiro teor dos autos: {arquivo})"
 
 
-def conteudo_da_atestacao(achado):
-    'sha256 do conteúdo que a tela mostrou, refeito só com o achado e a atestação gravada (sem o'
+def _partes_da_atestacao(achado):
+    '(rótulo, endereço, documento) que a tela mostrou, refeitos só com o achado e a atestação'
 
 
     ha = ((achado.get("verification") or {}).get("human_attestation") or {})
@@ -319,12 +422,51 @@ def conteudo_da_atestacao(achado):
     doc = ha.get("documento") if isinstance(ha.get("documento"), dict) else None
     url = _texto(achado.get("official_url"))
     if doc and not url:
-        return conteudo(rotulo_do_documento(rotulo, _texto(doc.get("arquivo"))),
-                        achado.get("citation"), achado.get("syllabus_literal"), "",
-                        _texto(doc.get("sha256")), sha256_inteiro_teor(achado))[1]
-    return conteudo(rotulo, achado.get("citation"), achado.get("syllabus_literal"),
-                    url if url.lower().startswith("https://") else "", "",
-                    sha256_inteiro_teor(achado))[1]
+        return (rotulo_do_documento(rotulo, _texto(doc.get("arquivo"))), "",
+                _texto(doc.get("sha256")))
+    return rotulo, url if url.lower().startswith("https://") else "", ""
+
+
+def _item_do_selo(achado):
+    """O item deste achado no recibo gravado nele, com a assinatura conferida; None sem ele."""
+    v = achado.get("verification") or {}
+    ha = v.get("human_attestation")
+    selo = ha.get("recibo") if isinstance(ha, dict) else v.get("ratificacao")
+    envelope = selo.get("envelope") if isinstance(selo, dict) else None
+    recibo = _envelope_verificado(envelope)[0] if isinstance(envelope, dict) else None
+    itens = [i for i in entradas_do_recibo(recibo or {})
+             if _texto(i.get("id")) == _texto(achado.get("id"))]
+    return itens[-1] if itens else None
+
+
+def conteudo_da_atestacao(achado, versao=None):
+    'sha256 do conteúdo que a tela mostrou, refeito com o achado de agora (`_partes_da_atestacao`),'
+
+
+    partes = _partes_da_atestacao(achado)
+    if versao is None:
+        item = _item_do_selo(achado)
+        if item is not None and casar(item, achado, *partes):
+            return _texto(item.get("sha256"))
+        versao = versao_do_conteudo(item or {})
+    inteiro = sha256_inteiro_teor(achado)
+    if versao == VERSAO_CONTEUDO:
+        return conteudo_v2(partes[0], achado, partes[1], partes[2], inteiro)[1]
+    return conteudo(partes[0], achado.get("citation"), achado.get("syllabus_literal"),
+                    partes[1], partes[2], inteiro)[1]
+
+
+AVISO_DE_COBERTURA = (
+    "conferido na tela anterior, que não cobria a força do precedente, a natureza, a situação (do "
+    "julgado, da súmula ou do tema) nem a citação inteira (órgão julgador, identificador, norma, "
+    "dispositivo e vigência); confira esses dados na fonte ou prepare uma conferência nova")
+
+
+def aviso_de_cobertura(achado):
+    'O que dizer do julgado liberado pelo cálculo de antes da versão 2: o recibo vale pelo que'
+
+    item = _item_do_selo(achado)
+    return AVISO_DE_COBERTURA if item is not None and versao_do_conteudo(item) == 1 else ""
 
 
 
@@ -422,10 +564,14 @@ def _motivos_do_selo(achado, selo, origem, quem, responsavel=""):
         erros.append("recibo_da_conferencia_de_outra_origem: no recibo este julgado é de origem "
                      f"{itens[-1].get('origem')}, e o registro diz {origem}; abra uma conferência "
                      "nova na tela")
-    elif _texto(itens[-1].get("sha256")) != conteudo_da_atestacao(achado):
+    elif conferido_na_tela_anterior(itens[-1]):
+        erros.append("recibo_da_conferencia_da_tela_anterior: prepare a conferência de novo com o "
+                     "Dissero atualizado e confira na tela; esta foi feita por uma cópia anterior, "
+                     "que não cobre a força do precedente nem a citação inteira")
+    elif not casar(itens[-1], achado, *_partes_da_atestacao(achado)):
         erros.append("recibo_da_conferencia_de_outro_conteudo: o julgado mudou depois de conferido "
-                     "na tela (texto, citação, endereço, documento ou inteiro teor); confira de "
-                     "novo na tela")
+                     "na tela (texto, citação, força do precedente, natureza, situação, endereço, "
+                     "documento ou inteiro teor); confira de novo na tela")
     return erros
 
 

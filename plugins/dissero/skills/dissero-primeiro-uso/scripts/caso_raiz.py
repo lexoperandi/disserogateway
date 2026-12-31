@@ -305,6 +305,49 @@ def resolver(cwd=None, session_id=None):
     return (cwd.strip() if _s(cwd) else os.getcwd()), "cwd"
 
 
+def raiz_da_sessao(session_id):
+    'Pasta do caso que o ponteiro DESTA sessão registra, ou None. Só o ponteiro gravado pelo'
+
+
+
+    if not _s(session_id):
+        return None
+    return _raiz_util(_ler_ponteiro(caminho_ponteiro_sessao(session_id)))
+
+
+def caso_id_do_arquivo(caminho, raiz):
+    'O código opaco do caso (`caso-<12 hex>`, o do CASO_ID.json) de `raiz`, quando `caminho` fica'
+
+
+
+
+
+    if not caminho:
+        return None
+    if not raiz:
+        try:
+            pasta = os.path.dirname(os.path.realpath(os.path.abspath(caminho)))
+            for _ in range(64):
+                if os.path.isfile(os.path.join(pasta, ARQUIVO_CASO_ID)):
+                    cid = ler_caso_id(pasta)
+                    return cid if isinstance(cid, str) and cid.strip() else None
+                acima = os.path.dirname(pasta)
+                if acima == pasta:
+                    break
+                pasta = acima
+        except Exception:
+            pass
+        return None
+    try:
+        base = os.path.normcase(os.path.join(os.path.realpath(os.path.abspath(raiz)), ""))
+        if not os.path.normcase(os.path.realpath(os.path.abspath(caminho))).startswith(base):
+            return None
+        cid = ler_caso_id(raiz)
+    except Exception:
+        return None
+    return cid if isinstance(cid, str) and cid.strip() else None
+
+
 def e_caso_id(valor):
     """True quando o valor tem o formato do código opaco (`caso-` + 12 hexadecimais)."""
     return isinstance(valor, str) and bool(_RE_CASO_ID.match(valor))

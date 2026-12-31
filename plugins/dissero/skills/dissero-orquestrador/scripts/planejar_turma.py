@@ -83,6 +83,7 @@ import os
 import re
 import sys
 import time
+import unicodedata
 
 AQUI = os.path.dirname(os.path.abspath(__file__))
 REFS = os.path.join(os.path.dirname(AQUI), "references")
@@ -252,6 +253,114 @@ def _declaracao_de(indice, doc_id, arquivo):
     return None, ""
 
 
+def _declaracao_vale_inteira(declaracao, como, sha256_arquivo=""):
+    'A declaracao casada CLASSIFICA o documento, ou so pode agrava-lo?'
+
+
+
+
+
+
+
+
+
+    if declaracao is None:
+        return False
+    if como == "id" or declaracao.get("sensibilidade") == "sigiloso":
+        return True
+    sha = declaracao.get("sha256")
+    return bool(_s(sha) and _s(sha256_arquivo)
+                and sha.strip().casefold() == sha256_arquivo.strip().casefold())
+
+
+
+
+
+
+
+
+COLISOES_DE_NOME = ("declaracao_de_outro_conteudo", "nome_de_arquivo_ambiguo")
+
+
+def _casados_por_nome(indice, documentos):
+    'Para cada declaracao, quantos CONTEUDOS diferentes do inventario caem nela pelo nome do'
+
+
+
+    conteudos = {}
+    if indice is None:
+        return {}
+    for posicao, d in enumerate(documentos or []):
+        if not isinstance(d, dict):
+            continue
+        arquivo = d.get("arquivo") if isinstance(d.get("arquivo"), str) else ""
+        base = os.path.basename(arquivo.strip()) if _s(arquivo) else ""
+        for chave in (arquivo, base):
+            achado = indice.get(chave.strip().casefold()) if _s(chave) else None
+            if achado is not None:
+                quem = str(d.get("sha256_arquivo") or d.get("doc_id") or "posicao-%d" % posicao)
+                conteudos.setdefault(id(achado), set()).add(quem.strip().casefold())
+                break
+    return {chave: len(quem) for chave, quem in conteudos.items()}
+
+
+def _colisao_por_nome(declaracao, como, sha256_arquivo="", homonimos=0):
+    'Motivo nomeado quando ha evidencia de que a declaracao que alivia, casada pelo NOME, e de'
+
+
+    if declaracao is None or como == "id" or _declaracao_vale_inteira(declaracao, como, sha256_arquivo):
+        return ""
+    if _s(declaracao.get("sha256")):
+        return "declaracao_de_outro_conteudo"
+    if homonimos > 1:
+        return "nome_de_arquivo_ambiguo"
+    return ""
+
+
+_ARQUIVO_MAX = 400
+_PROCESSO_MAX = 200
+
+
+def _tem_caractere_invisivel(texto):
+    """Controle, formatacao (inclui os de direcao do texto) ou separador de linha/paragrafo."""
+    return any(unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") for c in texto)
+
+
+def _arquivo_fora_do_caso(arquivo):
+    'Motivo (sem repetir o valor) pelo qual `arquivo` nao pode ir para a instrucao de leitura,'
+
+
+
+    if not arquivo:
+        return None
+    if len(arquivo) > _ARQUIVO_MAX:
+        return "nome acima de %d caracteres" % _ARQUIVO_MAX
+    if _tem_caractere_invisivel(arquivo) or '"' in arquivo:
+        return "aspas, quebra de linha ou caractere invisivel"
+    limpo = arquivo.strip()
+    if limpo.startswith(("/", "\\", "~")) or re.match(r"[A-Za-z]:", limpo):
+        return "caminho absoluto, de rede, com unidade ou da pasta pessoal"
+    if ".." in re.split(r"[\\/]+", limpo):
+        return "segmento `..`"
+    return None
+
+
+def _validar_documento(posicao, d):
+    """Fronteira do planejador: o que do inventario vira INSTRUCAO ao leitor e conferido aqui."""
+    if not isinstance(d, dict):
+        raise Contrato("documento n. %d do inventario nao e objeto" % posicao)
+    motivo = _arquivo_fora_do_caso(str(d.get("arquivo") or ""))
+    if motivo:
+        raise Contrato("arquivo_fora_do_caso: o documento n. %d do inventario traz `arquivo` com %s; "
+                       "o leitor so le arquivo da pasta do caso, pelo nome que a ingestao gravou. "
+                       "Refaca o inventario pela ingestao" % (posicao, motivo))
+    processo = str(d.get("processo") or "")
+    if len(processo) > _PROCESSO_MAX or _tem_caractere_invisivel(processo) or '"' in processo:
+        raise Contrato("processo_fora_do_contrato: o documento n. %d do inventario traz `processo` "
+                       "com aspas, quebra de linha, caractere invisivel ou acima de %d caracteres"
+                       % (posicao, _PROCESSO_MAX))
+
+
 def _disparos_ja_gastos(aval):
     'Disparos que a SESSÃO já gastou. Devolve (quantos, origem) — (None, "") se não dá para saber.'
 
@@ -329,6 +438,10 @@ def _instrucao_leitura(rota, processo, arquivo, ini, fim):
 
 
 
+
+    if _arquivo_fora_do_caso(arquivo or "") or '"' in (processo or "") or _tem_caractere_invisivel(processo or ""):
+        raise Contrato("arquivo_fora_do_caso: instrucao de leitura recusada (arquivo ou processo "
+                       "fora do contrato)")
     if rota == "eluxi":
         alvo = processo or "<processo ausente no inventario>"
         return {
@@ -473,7 +586,10 @@ def planejar(conferencia, oficios, teto, bloco_paginas=BLOCO_PAGINAS, overlap=OV
 
     fatias, planejados, nao_lidos, sem_paginacao = [], [], [], []
     nao_declarados, sem_base = [], []
+    homonimos = _casados_por_nome(declarados, documentos)
 
+    for posicao, d in enumerate(documentos, 1):
+        _validar_documento(posicao, d)
     for d in documentos:
         doc_id = str(d.get("doc_id") or "")
         arquivo = str(d.get("arquivo") or "")
@@ -495,7 +611,22 @@ def planejar(conferencia, oficios, teto, bloco_paginas=BLOCO_PAGINAS, overlap=OV
 
 
         declaracao, como_casou = _declaracao_de(declarados, doc_id, arquivo)
-        if declaracao is not None and como_casou == "nome_base":
+        classifica = _declaracao_vale_inteira(declaracao, como_casou, str(d.get("sha256_arquivo") or ""))
+        colisao = _colisao_por_nome(declaracao, como_casou, str(d.get("sha256_arquivo") or ""),
+                                    homonimos.get(id(declaracao), 0))
+        if not colisao and d.get("colisao_de_nome") in COLISOES_DE_NOME:
+            colisao = d["colisao_de_nome"]
+        if declaracao is not None and not classifica:
+
+
+
+            nao_declarados.append(doc_id)
+            avisos.append("documento %s casou com a declaracao do advogado so pelo NOME DO ARQUIVO, "
+                          "e ela NAO vale para classifica-lo: outro documento de mesmo nome casaria "
+                          "igual. A sensibilidade dele e DESCONHECIDA; declare pelo id (`squad.py "
+                          "documento --id %s --sensibilidade ... --rota ...`) antes de despachar "
+                          "leitor por rota remota" % (doc_id or arquivo, doc_id or arquivo))
+        elif declaracao is not None and como_casou == "nome_base":
 
 
             avisos.append("documento %s casou com a declaracao do advogado pelo "
@@ -508,7 +639,7 @@ def planejar(conferencia, oficios, teto, bloco_paginas=BLOCO_PAGINAS, overlap=OV
                           "sensibilidade dele e DESCONHECIDA (registre com `squad.py documento "
                           "--id %s --sensibilidade ... --rota ...`); a fatia NAO e presumida "
                           "sigilosa" % (doc_id, doc_id or arquivo))
-        sensibilidade = str((declaracao or {}).get("sensibilidade")
+        sensibilidade = str((declaracao if classifica else {}).get("sensibilidade")
                             or d.get("sensibilidade") or "")
         sigiloso = sensibilidade == "sigiloso"
 
@@ -533,6 +664,16 @@ def planejar(conferencia, oficios, teto, bloco_paginas=BLOCO_PAGINAS, overlap=OV
 
             avisos.append("documento %s foi declarado com rota `local` pelo advogado: rota %r "
                           "do inventario REBAIXADA para `local`" % (doc_id, rota))
+            rota, rebaixada = "local", True
+        elif colisao and rota in ROTAS_REMOTAS:
+            avisos.append("documento %s: %s — a declaracao do advogado casada pelo nome do arquivo "
+                          "%s. Rota %r do inventario REBAIXADA para `local` ate ele ser declarado "
+                          "pelo id (`squad.py documento --id %s --sensibilidade ... --rota ...`)"
+                          % (doc_id, colisao,
+                             "esta vinculada a OUTRO conteudo (o sha256 nao confere)"
+                             if colisao == "declaracao_de_outro_conteudo"
+                             else "serve a mais de um documento do inventario, e nao se sabe de qual e",
+                             rota, doc_id))
             rota, rebaixada = "local", True
 
         if montar_blocos is None:

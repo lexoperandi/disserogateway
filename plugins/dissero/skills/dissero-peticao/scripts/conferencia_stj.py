@@ -16,6 +16,9 @@ ou de contorno de bloqueio). Este módulo faz só duas coisas, as duas determin�
    inteiro_teor_indisponivel_no_lote  julgado localizado (metadado, ementa ou resumo), sem o inteiro teor
    trecho_nao_confirmado              inteiro teor lido, e ele não sustenta a passagem (valor, percentual ou
                                       palavra divergente conta como não sustentada)
+   trecho_com_omissao_a_conferir      inteiro teor lido, as partes transcritas estão nele, mas o corte («(...)»)
+                                      omite negação ou ressalva, passa do teto da lacuna ou deixa fragmento curto
+                                      demais para localizar a passagem: o advogado confere o trecho omitido
    identidade_ambigua                 mais de um julgado distinto casa com a citação, ou o único diverge dela
    fonte_indisponivel                 bloqueio, desafio anti-robô, limite de taxa, erro temporário
    sem_resultado                      a busca correu e não achou; NÃO prova ausência (a cobertura vai junto)
@@ -50,20 +53,26 @@ TRECHO_VERIFICADO = "trecho_verificado"
 IDENTIDADE_CONFERIDA = "identidade_conferida"
 TEOR_FORA_DO_LOTE = "inteiro_teor_indisponivel_no_lote"
 TRECHO_NAO_CONFIRMADO = "trecho_nao_confirmado"
+TRECHO_COM_OMISSAO = "trecho_com_omissao_a_conferir"
 IDENTIDADE_AMBIGUA = "identidade_ambigua"
 FONTE_INDISPONIVEL = "fonte_indisponivel"
 SEM_RESULTADO = "sem_resultado"
 ESTADOS = (TRECHO_VERIFICADO, IDENTIDADE_CONFERIDA, TEOR_FORA_DO_LOTE, TRECHO_NAO_CONFIRMADO,
-           IDENTIDADE_AMBIGUA, FONTE_INDISPONIVEL, SEM_RESULTADO)
+           IDENTIDADE_AMBIGUA, FONTE_INDISPONIVEL, SEM_RESULTADO, TRECHO_COM_OMISSAO)
 
 _GRAVIDADE = {TRECHO_NAO_CONFIRMADO: 0, IDENTIDADE_AMBIGUA: 1, FONTE_INDISPONIVEL: 2, SEM_RESULTADO: 3,
-              TEOR_FORA_DO_LOTE: 4, IDENTIDADE_CONFERIDA: 5, TRECHO_VERIFICADO: 6}
+              TEOR_FORA_DO_LOTE: 4, IDENTIDADE_CONFERIDA: 5, TRECHO_VERIFICADO: 6,
+
+              TRECHO_COM_OMISSAO: 0.5}
 
 VEREDITO_DO_ESTADO = {
     TRECHO_VERIFICADO: ("CONFIRMADO", ""),
     IDENTIDADE_CONFERIDA: ("CONFIRMADO", ""),
     TEOR_FORA_DO_LOTE: ("PARCIAL", "inteiro_teor_nao_verificado"),
     TRECHO_NAO_CONFIRMADO: ("NAO_CONFIRMADO", "trecho_nao_confirmado"),
+
+
+    TRECHO_COM_OMISSAO: ("NAO_CONFIRMADO", "trecho_nao_confirmado"),
     IDENTIDADE_AMBIGUA: ("PARCIAL", "candidatos_multiplos"),
     FONTE_INDISPONIVEL: ("INDISPONIVEL", "fonte_indisponivel"),
     SEM_RESULTADO: ("INDISPONIVEL", "fora_do_recorte"),
@@ -148,6 +157,27 @@ def _eh_stj(c):
 _RX_ASPAS = re.compile(r"“([^”]{%d,})”|\"([^\"]{%d,})\"|«([^»]{%d,})»" % ((TRECHO_MINIMO,) * 3))
 
 
+_MARCA_DE_CORTE = r"(?:\(\s*(?:(?:\.\s*){3}|…\s*)\)|\[\s*(?:(?:\.\s*){3}|…\s*)\]|(?:\.\s*){3}|…)"
+
+
+
+_RX_CORTE_DE_LIGACAO = re.compile(_MARCA_DE_CORTE + r"|[\[(]\s*omissis\s*[\])]", re.I)
+_RX_NOTA_DE_QUEM_CITA = re.compile(
+    r"\(\s*(?:grifei|grifamos|grifou-se|grifo nosso|grifos nossos|destaquei|destacamos|sic)\s*\)", re.I)
+TETO_LIGACAO = 60
+
+
+def _so_corte(entre):
+    """O intervalo entre duas passagens entre aspas é só marca de corte (ao menos uma) e pontuação?"""
+    if len(entre) > TETO_LIGACAO:
+        return False
+    resto, marcas = _RX_CORTE_DE_LIGACAO.subn(" ", entre)
+    if not marcas:
+        return False
+    resto = _RX_NOTA_DE_QUEM_CITA.sub(" ", resto)
+    return not any(ch.isalpha() or ch.isdecimal() for ch in resto)
+
+
 def trechos_da_citacao(c):
     'Cada passagem que a peça atribui ao julgado, uma por ocorrência (sem repetir). O plano guarda só a'
 
@@ -161,8 +191,21 @@ def trechos_da_citacao(c):
     add(c.get("transcricao"))
     for oc in c.get("ocorrencias") or []:
         if isinstance(oc, dict):
-            for m in _RX_ASPAS.finditer(str(oc.get("frase") or "")):
-                add(next(g for g in m.groups() if g))
+            frase = str(oc.get("frase") or "")
+
+
+            grupo, fim_anterior = [], None
+            for m in _RX_ASPAS.finditer(frase):
+                t = next(g for g in m.groups() if g)
+                if grupo and _so_corte(frase[fim_anterior:m.start()]):
+                    grupo.append(t)
+                else:
+                    if grupo:
+                        add(" (...) ".join(grupo))
+                    grupo = [t]
+                fim_anterior = m.end()
+            if grupo:
+                add(" (...) ".join(grupo))
     for t in c.get("trechos") or []:
         add(t)
     return out
@@ -197,14 +240,20 @@ _ASPAS = dict.fromkeys(map(ord, "“”„‟«»″"), '"')
 _ASPAS.update(dict.fromkeys(map(ord, "‘’‚‛′"), "'"))
 _ASPAS.update(dict.fromkeys(map(ord, "‐‑‒–—―"), "-"))
 _ASPAS[0x00AD] = None
-_RX_CORTE = re.compile(r"\s*(?:\(\s*(?:\.\s*){3}\)|\[\s*(?:\.\s*){3}\]|(?:\.\s*){3}|…)\s*")
+_RX_CORTE = re.compile(r"\s*" + _MARCA_DE_CORTE + r"\s*")
 
 
-def _norm(s):
+_TRAVESSAO = "\ue000"
+_COM_TRAVESSAO = dict(_ASPAS)
+_COM_TRAVESSAO.update(dict.fromkeys(map(ord, "–—―"), _TRAVESSAO))
+
+
+def _norm(s, travessao=False):
     'Forma de comparação: só o que não muda o sentido. Espaço em branco colapsado, aspas e traços'
 
-    s = unicodedata.normalize("NFC", str(s or "")).translate(_ASPAS)
-    s = re.sub(r"(\w)-\s*\n\s*(\w)", r"\1\2", s)
+
+    s = unicodedata.normalize("NFC", str(s or "")).translate(_COM_TRAVESSAO if travessao else _ASPAS)
+    s = re.sub(r"(\w)[-\ue000]\s*\n\s*(\w)", r"\1\2", s)
     return " ".join(s.split())
 
 
@@ -214,7 +263,143 @@ def _frouxa(s):
 
 
 def _fragmentos(trecho):
-    return [f for f in (x.strip(" ,;") for x in _RX_CORTE.split(_norm(trecho))) if len(f) >= 3]
+    'As partes da transcrição entre as marcas de corte. A parte de menos de três caracteres sem letra (pontuação'
+
+
+
+    return [f for f in (x.strip(" ,;") for x in _RX_CORTE.split(_norm(trecho)))
+            if len(f) >= 3 or any(ch.isalpha() for ch in f)]
+
+
+
+
+
+
+TETO_LACUNA = 400
+
+ANCORA_MIN_CARACTERES = 12
+ANCORA_MIN_PALAVRAS = 3
+
+
+
+
+_RX_MUDA_SENTIDO = re.compile(
+    r"\b(?:nao|nem|nunca|jamais|nenhum|nenhuma|ninguem|sem|inexist\w*|salvo|exceto|excetuad\w*|ressalva\w*"
+    r"|desde que|a menos que|a nao ser|contanto que|apenas|somente|so|mas|porem|contudo|todavia|entretanto"
+    r"|no entanto|embora|ainda que|afast\w*|descab\w*|incabiv\w*|improced\w*|indefer\w*|neg(?:a|ou|ad[oa]|ar|am)"
+    r"|vedad\w*|rejeit\w*|tampouco|inviav\w*|impossiv\w*|falt(?:a|ou|am|ando|aram)|ausen\w*|deix(?:a|ou|am|aram) de"
+    r"|excec\w*|equivoc\w*|indevid\w*|ilegitim\w*|inadmiss\w*|inaplic\w*|improv\w*|incab\w*)\b")
+MOTIVO_OMISSAO = {
+    "negacao_ou_ressalva": "o trecho omitido traz negação ou ressalva",
+    "lacuna_extensa": f"o corte salta mais de {TETO_LACUNA} caracteres do texto oficial",
+    "fragmento_curto": "há fragmento curto demais para localizar a passagem no texto oficial",
+}
+
+
+
+TETO_INOCUO = 160
+_RX_TOKEN_INOCUO = re.compile(
+    r"(?:art|arts|artigo|artigos|inc|inciso|incisos|par|paragrafo|paragrafos|unico|caput"
+    r"|alinea|alineas|item|itens|lei|leis|decreto|lc|ec|mp|n|no|nos|na|nas|do|da|dos|das|de|e|c|cc|termos|forma"
+    r"|conforme|cf|crfb|cpc|cpp|cp|cdc|clt|ctn|lindb|eca|fls|fl|norma)")
+
+
+_RX_MARCA_DE_DISPOSITIVO = re.compile(r"art|arts|artigo|artigos|lei|leis|decreto|lc|ec|mp|fls|fl")
+
+
+_RX_NUMERO = re.compile(r"\d+[a-z]?")
+_RX_ROMANO = re.compile(r"(?=[ivxlcdm])m{0,3}(?:cm|cd|d?c{0,3})(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})")
+_RX_ABRE_NUMERACAO = re.compile(r"art|arts|artigo|artigos|inc|inciso|incisos|par|paragrafo|paragrafos|alinea|alineas"
+                                r"|item|itens|lei|leis|decreto|lc|ec|mp|fls|fl")
+_SEGUE_NUMERACAO = frozenset(("n", "no", "e", "c", "cc"))
+
+
+_RX_DIPLOMA = re.compile(
+    r"\b(?:codigo de defesa do consumidor|codigo de processo (?:civil|penal)|codigo (?:civil|penal)"
+    r"|codigo tributario nacional|constituicao(?: da republica)?(?: federal)?)\b")
+
+_RX_ANO_DO_DIPLOMA = re.compile(
+    r"\b(crfb|cpc|cpp|cp|cdc|clt|ctn|lindb|eca|cc|cf)\s*/\s*(?:(?:19|20)\d\d|\d\d)\b", re.I)
+
+_PARTICULAS = frozenset(("e", "de", "do", "da", "dos", "das", "no", "na", "nos", "nas", "n", "c"))
+
+
+def _omissao_inocua(omitido):
+    'O trecho omitido é só pontuação, ou só referência a dispositivo legal (com a marca do dispositivo e o'
+
+
+    if len(omitido) > TETO_INOCUO:
+        return False
+    ts = _RX_DIPLOMA.sub(" norma ", _frouxa(_RX_ANO_DO_DIPLOMA.sub(r"\1", _norm(omitido)))).split()
+    if not ts:
+        return True
+    for w in re.findall(r"[^\W\d_]+", _norm(omitido).lower()):
+        w = w.replace("º", "").replace("ª", "")
+        if w and _frouxa(w) in _PARTICULAS and w != _frouxa(w):
+            return False
+    numerando = False
+    for t in ts:
+        if _RX_NUMERO.fullmatch(t) or (_RX_ROMANO.fullmatch(t) and t not in _SEGUE_NUMERACAO):
+            if not numerando:
+                return False
+        elif _RX_ABRE_NUMERACAO.fullmatch(t):
+            numerando = True
+        elif not _RX_TOKEN_INOCUO.fullmatch(t):
+            return False
+        elif t not in _SEGUE_NUMERACAO:
+            numerando = False
+    return any(_RX_MARCA_DE_DISPOSITIVO.fullmatch(t) for t in ts) and any(t[0].isdigit() for t in ts)
+
+
+
+
+
+
+
+
+def _em_fronteira(frag, texto_n, i, texto_t=None):
+    fim = i + len(frag)
+    antes = (texto_t or texto_n)[i - 1] if i > 0 else " "
+    depois = texto_n[fim] if fim < len(texto_n) else " "
+    return (not (frag[0].isalnum() and (antes.isalnum() or antes == "-"))
+            and not (frag[-1].isalnum() and depois.isalnum()))
+
+
+def _achar(frag, texto_n, pos=0, ate=None, texto_t=None):
+    """A primeira ocorrência do fragmento a partir de `pos` (antes de `ate`) que fica em fronteira de palavra, ou -1."""
+    lim = len(texto_n) if ate is None else ate
+    i = texto_n.find(frag, pos, lim)
+    while i >= 0 and not _em_fronteira(frag, texto_n, i, texto_t):
+        i = texto_n.find(frag, i + 1, lim)
+    return i
+
+
+def _ancora_fraca(frag):
+    return len(frag) < ANCORA_MIN_CARACTERES or len(frag.split()) < ANCORA_MIN_PALAVRAS
+
+
+def _omissoes(frags, spans, texto_n):
+    '(a conferir, a ler). `a conferir`: os cortes que seguram o trecho como não confirmado'
+
+
+
+
+    out, ler = [], []
+    for i in range(len(spans) - 1):
+        omitido = texto_n[spans[i][1]:spans[i + 1][0]].strip()
+        motivos = []
+        if _RX_MUDA_SENTIDO.search(_frouxa(omitido)):
+            motivos.append("negacao_ou_ressalva")
+        if len(omitido) > TETO_LACUNA:
+            motivos.append("lacuna_extensa")
+        if _ancora_fraca(frags[i]) or _ancora_fraca(frags[i + 1]):
+            motivos.append("fragmento_curto")
+        if motivos:
+
+            out.append({"omitido": omitido[:600], "caracteres": len(omitido), "motivos": motivos})
+        elif not _omissao_inocua(omitido):
+            ler.append({"omitido": omitido[:600], "caracteres": len(omitido)})
+    return out, ler
 
 
 def _linha_de(texto, pos):
@@ -268,15 +453,22 @@ def _divergencias(frag, janela):
 
 
 def comparar_trecho(trecho, texto):
-    '{"confere": bool, "localizacao": {...} | None, "divergencias": [...], "so_forma": bool}.'
+    '{"confere": bool, "localizacao": {...} | None, "divergencias": [...], "so_forma": bool, "omissoes": [...]}.'
+
+
+
 
     texto_n = _norm(texto)
+    texto_t = _norm(texto, travessao=True)
+    if len(texto_t) != len(texto_n):
+        texto_t = None
     pos, primeira = 0, None
     frags = _fragmentos(trecho)
+    spans = []
     if not frags:
         return {"confere": False, "localizacao": None, "divergencias": [], "so_forma": False}
     for f in frags:
-        i = texto_n.find(f, pos)
+        i = _achar(f, texto_n, pos, texto_t=texto_t)
         if i < 0:
             so_forma = _frouxa(f) in _frouxa(texto_n[pos:])
             jan, nota = _melhor_janela(f, texto_n[pos:])
@@ -287,11 +479,27 @@ def comparar_trecho(trecho, texto):
         if primeira is None:
             primeira = i
         pos = i + len(f)
+        spans.append((i, pos))
+    if len(spans) > 1:
+
+        perto, prox = spans[0][0], _achar(frags[0], texto_n, spans[0][0] + 1, spans[1][0], texto_t)
+        while prox >= 0:
+            perto, prox = prox, _achar(frags[0], texto_n, prox + 1, spans[1][0], texto_t)
+        if perto > spans[0][0]:
+            spans[0] = (perto, perto + len(frags[0]))
+            primeira = perto
+    omissoes, cortes = _omissoes(frags, spans, texto_n)
+    if omissoes:
+        return {"confere": False, "localizacao": None, "divergencias": [], "so_forma": False, "omissoes": omissoes}
 
     bruto = str(texto)
     ini = bruto.find(frags[0][:40])
     loc = {"caractere": primeira, "linha": _linha_de(bruto, ini) if ini >= 0 else None}
-    return {"confere": True, "localizacao": loc, "divergencias": [], "so_forma": False}
+    out = {"confere": True, "localizacao": loc, "divergencias": [], "so_forma": False}
+    if cortes:
+
+        out["cortes"] = cortes
+    return out
 
 
 
@@ -397,6 +605,9 @@ def _estado_trecho(trecho, reg):
     cmp_ = comparar_trecho(trecho, reg["integra"]["texto"])
     if cmp_["confere"]:
         return TRECHO_VERIFICADO, cmp_
+    if cmp_.get("omissoes"):
+
+        return TRECHO_COM_OMISSAO, cmp_
     if not _integra_completa(reg):
 
         return TEOR_FORA_DO_LOTE, {"motivo": "integra_recebida_incompleta"}
@@ -419,13 +630,42 @@ def _fonte_verificavel(reg):
             "sha256": str(it.get("sha256") or "")}
 
 
+def _ressalva_dos_cortes(cortes, com_omitido=True):
+    "A ressalva do trecho verificado cujo corte omite texto que não é inócuo, ou ''. O advogado lê o omitido,"
+
+    if not cortes:
+        return ""
+    fecho = "confira se o trecho omitido não muda o sentido da passagem (as partes transcritas conferem)"
+    if not com_omitido:
+        return f"o corte da transcrição omite trecho do texto oficial; leia-o e {fecho}"
+    o = cortes[0]["omitido"]
+    mais = f" e mais {len(cortes) - 1} trecho(s)" if len(cortes) > 1 else ""
+
+    return f"o corte da transcrição omite «{o[:80]}{'…' if len(o) > 80 else ''}»{mais}; {fecho}"
+
+
+def _ressalva_registravel(cortes):
+    'A ressalva como o registro da verificação a aceita: com o trecho omitido transcrito; se o texto oficial'
+
+
+    completa = _ressalva_dos_cortes(cortes)
+    try:
+        import verificacao_citacoes as _vc
+        limpo = _vc._texto_ao_advogado(completa)[1]
+    except Exception:
+        limpo = True
+    return completa if limpo else _ressalva_dos_cortes(cortes, com_omitido=False)
+
+
 def _texto_ao_advogado(estado, r, det, trecho=None, fv=None):
     t = f"«{trecho[:140]}{'…' if len(trecho) > 140 else ''}»" if trecho else ""
     if estado == TRECHO_VERIFICADO:
         loc = (det or {}).get("localizacao") or {}
         onde = f", linha {loc['linha']}" if loc.get("linha") else ""
+        cortes = _ressalva_dos_cortes((det or {}).get("cortes"))
         return (f"{r}: trecho verificado {t} no inteiro teor oficial do STJ (dados abertos, edição "
-                f"{fv['edicao'] or 'informada'}, documento {fv['documento']}{onde}; {fv['endereco']})")
+                f"{fv['edicao'] or 'informada'}, documento {fv['documento']}{onde}; {fv['endereco']})"
+                + (f". Ressalva: {cortes}" if cortes else ""))
     if estado == IDENTIDADE_CONFERIDA:
         return (f"{r}: julgado conferido no inteiro teor oficial do STJ (documento {fv['documento']}; "
                 f"{fv['endereco']}); a peça não transcreve trecho dele")
@@ -443,6 +683,14 @@ def _texto_ao_advogado(estado, r, det, trecho=None, fv=None):
             d = "a passagem não está no texto oficial"
         forma = " (difere só em acento, caixa ou pontuação, o que também conta)" if (det or {}).get("so_forma") else ""
         return f"{r}: inteiro teor lido; trecho {t} não confirmado: {d}{forma}"
+    if estado == TRECHO_COM_OMISSAO:
+        partes = []
+        for o in ((det or {}).get("omissoes") or [])[:3]:
+            porque = "; ".join(MOTIVO_OMISSAO[m] for m in o["motivos"])
+            partes.append(f"o corte omite «{o['omitido'][:300]}{'…' if len(o['omitido']) > 300 else ''}» ({porque})")
+        return (f"{r}: inteiro teor lido; as partes transcritas de {t} estão no texto oficial, mas "
+                f"{'; '.join(partes)}. Confira o trecho omitido: se o corte não muda o sentido da passagem, a "
+                f"transcrição pode ficar como está; se muda, ajuste-a")
     if estado == IDENTIDADE_AMBIGUA:
         cs = "; ".join((det or {}).get("candidatos") or [])
         ds = "; ".join(f"{c}: a citação diz {a}, a fonte diz {b}" for c, a, b in (det or {}).get("discrepancias") or [])
@@ -486,6 +734,17 @@ def _veredito(c, estado, reg, trechos_res, det_j, consultado_em):
                 for d in t.get("divergencias") or [{"peca": t["trecho"], "fonte": ""}]:
                     v["divergencias"].append({"campo": "trecho", "peca": d.get("peca", ""),
                                               "fonte": d.get("fonte", "")})
+    if estado == TRECHO_COM_OMISSAO:
+        for t in trechos_res:
+            for o in (t.get("omissoes") or []) if t["estado"] == TRECHO_COM_OMISSAO else []:
+                v["divergencias"].append({"campo": "trecho", "peca": "(...)", "fonte": o["omitido"][:400]})
+    if estado == TRECHO_VERIFICADO:
+
+
+        cortes = [o for t in trechos_res for o in (t.get("cortes") or [])]
+        if cortes:
+            v["ressalva"] = _ressalva_registravel(cortes)
+            v["cortes"] = [{"omitido": o["omitido"][:400], "caracteres": o["caracteres"]} for o in cortes]
     if estado == IDENTIDADE_AMBIGUA:
         cands = list((det_j or {}).get("candidatos") or [])
         for campo, a, b in (det_j or {}).get("discrepancias") or []:
@@ -532,6 +791,10 @@ def interpretar(citacoes, resposta, consultado_em=""):
                               "divergencias": [{k2: x[k2] for k2 in ("peca", "fonte")}
                                                for x in det.get("divergencias") or []],
                               "so_forma": det.get("so_forma", False)})
+                if det.get("omissoes"):
+                    res_t[-1]["omissoes"] = det["omissoes"]
+                if det.get("cortes"):
+                    res_t[-1]["cortes"] = det["cortes"]
         else:
             for t in trechos or [""]:
                 res_t.append({"trecho": t, "estado": estado_j, "localizacao": None})

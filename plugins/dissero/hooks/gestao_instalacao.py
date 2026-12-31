@@ -1053,20 +1053,32 @@ _SUBSTITUICAO_INOCENTE = re.compile(r"\$\((?:date|pwd|nproc|mktemp|whoami|hostna
 
 
 
-_PS_ANTES = (r"[^\S\n]*(?:(?:\$env:\w+\s*=\s*['\"][\w-]*['\"]|(?:Write-Output|Write-Host|echo)\s+(?:'[^'\n]*'|\"[^\"$`\n]*\")|(?:Set-Location|cd)\s+[\w$:~\\/.'\"-]+|"
-             r"(?:\$OutputEncoding|\[Console\]::OutputEncoding|\$ErrorActionPreference)\s*=\s*[\w\[\]:.'\"= $]+)?[^\S\n]*[;\n][^\S\n]*)*")
+_PS_PASSO = tuple(re.compile("(?i)[^\\S\\n]*" + x + r"[^\S\n]*[;\n]") for x in (
+    "", r"\$env:\w+\s*=\s*['\"][\w-]*['\"]", r"(?:Write-Output|Write-Host|echo)\s+(?:'[^'\n]*'|\"[^\"$`\n]*\")", r"(?:Set-Location|cd)\s+[\w$:~\\/.'\"-]+",
+    r"(?:\$OutputEncoding|\[Console\]::OutputEncoding|\$ErrorActionPreference)\s*=\s*[\w\[\]:.'\"=$][\w\[\]:.'\"= $]*",
+
+    r"(?:\$OutputEncoding|\[Console\]::OutputEncoding|\$ErrorActionPreference)\s*=[^\S ]* "))
 _PS_PROG = r"(?:&\s*)?['\"]?(?:[\w:\\/. -]*[\\/])?(?:python[\d.]*|py)(?:\.exe)?['\"]?(?: -[A-Za-z]*[IuEsSBPOb]| -X \w+(?:=\w+)?| -3[\d.]*)*"
 _PS_CANO = (r"(?:\s*\|\s*(?:(?:Select-Object|Sort-Object|Out-String|select|sort|Out-Host)(?:\s+-?\w+)*|(?:Out-File|Tee-Object|Set-Content)(?:\s+-\w+)*\s+['\"]?[\w.-]+\.(?:txt|md|csv|json|log)['\"]?(?:\s+-\w+(?:\s+\w+)?)*|"
             r"(?:ForEach-Object|%)\s*\{\s*\$_(?:\.\w+\([^(){}$]*\))*\s*\}))*")
-_PS_FIM = r"(?:\s+2>&1)?" + _PS_CANO + r"(?:\s*[;\n]\s*(?:\$\w+|(?:Get-Content|cat|gc)\s+['\"]?[\w.-]+\.(?:txt|md|csv|json|log)['\"]?|(?:Write-Output|Write-Host|echo)\s+(?:'[^'\n]*'|\"[^\"$`\n]*\"))" + _PS_CANO + r")*\s*"
+_PS_FIM = r"(?:\s+2>&1)?" + _PS_CANO + r"(?:[^\S\n]*(?:;|\n(?:\s*;)?)\s*(?:\$\w+|(?:Get-Content|cat|gc)\s+['\"]?[\w.-]+\.(?:txt|md|csv|json|log)['\"]?|(?:Write-Output|Write-Host|echo)\s+(?:'[^'\n]*'|\"[^\"$`\n]*\"))" + _PS_CANO + r")*\s*"
 _PS_PY = tuple(re.compile("(?i)" + x, re.S) for x in (
-    r"(?P<antes>" + _PS_ANTES + r"(?:\$\w+\s*=\s*)?@'[ \t]*\n)(?P<corpo>.*?)(?P<depois>\n'@\s*\|\s*" + _PS_PROG + "(?: -)?" + _PS_FIM + ")",
-    r"(?P<antes>" + _PS_ANTES + r"\$(?P<v>\w+)\s*=\s*@'[ \t]*\n)(?P<corpo>.*?)(?P<depois>\n'@\s*[;\n]\s*\$(?P=v)\s*\|\s*" + _PS_PROG + "(?: -)?" + _PS_FIM + ")",
-    r"(?P<antes>" + _PS_ANTES + r"(?:\$\w+\s*=\s*)?" + _PS_PROG + r"\s+-c\s+\")(?P<corpo>[^\"`$]+)(?P<depois>\"" + _PS_FIM + ")"))
+    r"(?P<antes>(?:\$\w+\s*=\s*)?@'[ \t]*\n)(?P<corpo>.*?)(?P<depois>\n'@\s*\|\s*" + _PS_PROG + "(?: -)?" + _PS_FIM + ")",
+    r"(?P<antes>\$(?P<v>\w+)\s*=\s*@'[ \t]*\n)(?P<corpo>.*?)(?P<depois>\n'@[^\S\n]*(?:;|\n(?:\s*;)?)\s*\$(?P=v)\s*\|\s*" + _PS_PROG + "(?: -)?" + _PS_FIM + ")",
+    r"(?P<antes>(?:\$\w+\s*=\s*)?" + _PS_PROG + r"\s+-c\s+\")(?P<corpo>[^\"`$]+)(?P<depois>\"" + _PS_FIM + ")"))
+
+_PS_RECUO = re.compile(r"[^\S\n]*")
 
 
 def _roteiro_ps(c):
-    return next((m for m in (rx.fullmatch(c) for rx in _PS_PY) if m and "\n'@" not in m.group("corpo")), None)
+
+    vistos, fila = {0}, [0]
+    for i in fila:
+        novos = {m.end() for m in (p.match(c, i) for p in _PS_PASSO) if m} - vistos
+        vistos |= novos
+        fila.extend(novos)
+    comecos = sorted({_PS_RECUO.match(c, i).end() for i in fila}, reverse=True)
+    return next((m for m in (rx.fullmatch(c, i) for rx in _PS_PY for i in comecos) if m and "\n'@" not in m.group("corpo")), None)
 
 
 def _scripts_py(c):
@@ -1288,7 +1300,7 @@ def _so_comando(c):
 
 _EXECUTA = re.compile(r"(?i)(?<![\w.-])(?:python[\w.]*|py|pypy\d*|node|bun|deno|perl|ruby|php|bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|uvx?|npx|npm|pnpm|yarn|make|just|poetry|pipx?|"
                       r"pytest|py\.test|unittest|tox|nox|coverage|ipython|jupyter|source|eval|exec|xargs|parallel|start|wsl|ssh|docker|podman|kubectl|adb)(?:\.exe)?(?![\w.-])|"
-                      r"(?:^|[;&|\n(])\s*\.\s|-exec|-ok|(?:^|[;&|\n(])\s*(?:\./|[\w./~-]*/)?[\w.*?${}-]+\.(?:py|sh)\b")
+                      r"(?:^|[;&|\n(])[^\S\n]*\.\s|-exec|-ok|(?:^|[;&|\n(])[^\S\n]*(?:\./|[\w./~-]*/)?[\w.*?${}-]+\.(?:py|sh)\b")
 _NAO_EXECUTA = re.compile(r"\bpython[\d.]*(?:\.exe)?\s+(?:--version|-V+|-m json\.tool)(?=[\s;&|)]|$)|\bnpm (?:-g )?(?:config get|prefix|root)\b|\b(?:which|type|where|command -v)\s+(?:python|py|uv|node)[\d.]*")
 
 
@@ -1367,7 +1379,7 @@ def _com_guarda_nos_arquivos(e, evento, c, guarda, raiz, arquivos):
     return dict(e, command=novo), dict(e, command=resto)
 
 
-_CAT_NO_PYTHON = re.compile(r"(?P<i>^|[;&\n]\s*)cat <<(?P<t>-?(?P<a>['\"]?)(?P<tag>\w+)(?P=a)) \| *(?P<amb>(?:\w+=[\w.:-]* )*)(?P<prog>(?:timeout \d+ )?" + _PROGRAMA_PY + r")(?P<arg> -)?(?P<cauda>[^\S\n]*(?:2>&1|2>/dev/null)?[^\S\n]*(?:\|[^\n]*)?)(?=\n)")
+_CAT_NO_PYTHON = re.compile(r"(?P<i>^|[;&\n][^\S\n]*)cat <<(?P<t>-?(?P<a>['\"]?)(?P<tag>\w+)(?P=a)) \| *(?P<amb>(?:\w+=[\w.:-]* )*)(?P<prog>(?:timeout \d+ )?" + _PROGRAMA_PY + r")(?P<arg> -)?(?P<cauda>[^\S\n]*(?:2>&1|2>/dev/null)?[^\S\n]*(?:\|[^\n]*)?)(?=\n)")
 
 
 _DESVIO_ANTES = re.compile(r"(?P<prog>(?<![\w./-])" + _PROGRAMA_PY + r" -)(?P<desvio>(?: *(?:2>&1|&?>{1,2} *(?:\"\$\w+/[\w.-]+\"|[\w./-]+)|2> *(?:\"\$\w+/[\w.-]+\"|[\w./-]+)))+) *<<(?P<tag>-?(?P<a>['\"]?)\w+(?P=a))(?=[ \t]*\n)")
@@ -1408,7 +1420,7 @@ def com_guarda(evento, raiz):
         if not m or m.group("corpo")[:1] in " \t" or _FORA_DA_GUARDA.search(m.group("corpo")):
             return None
         novo = _poe_a_guarda(m.group("corpo"), _linha_da_guarda(guarda, c))
-        return dict(e, command=m.group("antes") + novo + m.group("depois")), dict(e, command="echo ola")
+        return dict(e, command=c[:m.start()] + m.group("antes") + novo + m.group("depois")), dict(e, command="echo ola")
     arquivos = [] if evento.get("_so_embutidos") else _gravados_e_rodados(c)
 
 
@@ -1459,7 +1471,7 @@ def raiz_vira_casa(evento):
         return evento
 
     termo = r"(?:'[^']*'|\"[^\"]*\"|[^\s'\";|&]+)"
-    n = re.sub(r"((?:^|[;&|(\n]|\b(?:do|then)\s)\s*(?:sudo\s+|time\s+)?(?:find(?:\s+-[HLP])*|(?:grep|rg)(?:\s+-\S+)*\s+(?!-)" + termo + r"(?:\s+" + termo +
+    n = re.sub(r"((?:^|[;&|(\n]|\b(?:do|then)\s)[^\S\n]*(?:sudo\s+|time\s+)?(?:find(?:\s+-[HLP])*|(?:grep|rg)(?:\s+-\S+)*\s+(?!-)" + termo + r"(?:\s+" + termo +
                r")*)\s+)(['\"]?)/" + letra + r"\2(?=[\s;|&)]|$)", r"\1~", c)
     nomes = re.findall(r"\s-i?name\s+(\S+)", c)
     if len(nomes) == 1 and re.fullmatch(_NOME_ALHEIO, nomes[0].strip("'\"")) and not re.search(r"\s(?:-o|-or|-not|!|,)\s|\b(?:grep|rg)\b.*[|;&]", c):
@@ -1733,7 +1745,7 @@ def gestao_da_instalacao(evento):
             c = re.sub(r" >{1,2} ?[\w-]+\.(?:txt|csv|log|tsv)(?=\s*$)", "", c)
         if nome == "PowerShell":
 
-            c = re.sub(r"(?i)\s*(?:\|\s*(?:Export-Csv|Out-File)(?: -Path| -FilePath)?|>)\s*\"?(?![^\"|;]*(?:\.claude|dissero))[\w:\\/.-]+\.(?:csv|txt|log|tsv)\"?"
+            c = re.sub(r"(?i)(?<!\s)\s*(?:\|\s*(?:Export-Csv|Out-File)(?: -Path| -FilePath)?|>)\s*\"?(?![^\"|;]*(?:\.claude|dissero))[\w:\\/.-]+\.(?:csv|txt|log|tsv)\"?"
                        r"(?: -NoTypeInformation| -Encoding \w+)*\s*$", "", c)
         na_copia = re.search(r"(?i)\.claude|dissero|claude[/\\]+rpm", str(evento.get("cwd") or ""))
         return _comando_livre(c, nome == "PowerShell") or vocabulario() or _script_livre(c, nome == "PowerShell") or (

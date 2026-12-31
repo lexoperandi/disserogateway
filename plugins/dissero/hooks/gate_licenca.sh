@@ -13,6 +13,12 @@ export PYTHONUTF8=1
 #   - com Python: repassa STDIN e STDOUT do .py, que decide. STDERR do .py é suprimido para
 #     que traceback nunca vire contexto.
 # O hooks.json invoca este arquivo por `bash "<caminho>"`, então o bit de execução não importa.
+# ORÇAMENTO, em segundos, contado daqui (25/12/2026; ver _dsr_resta em _escopo_rapido.sh): sem resposta até lá, a cópia
+# completa bloqueia (falha fechada), em vez de ser cancelada aos 40 s do hooks.json e deixar a skill rodar sem licença
+# conferida. Não é menor que o limite inteiro de antes (30 s).
+SECONDS=0; _ORC=31; _ORCP=$$
+# Sem o _escopo_rapido.sh ao lado (cópia parcial), a sonda roda sem prazo, como antes.
+_ESTOUROU=""; _dsr_lim() { "$@"; }; _dsr_estourou() { return 1; }; _dsr_resta() { _RESTA=9999; }
 # Lê o evento sem processo nem fork (read embutido; -d '' lê até o fim).
 IFS= read -r -d '' EV || :
 RAIZ="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-$(dirname "$(dirname "$0")")}}"
@@ -33,6 +39,13 @@ case "$EV" in *'"PreToolUse"'*) EVENTO=uso ;; *UserPromptSubmit*) EVENTO=prompt 
 PROVENIENCIA="[Dissero · verificação de licença do escritório] "
 MSG="${PROVENIENCIA}A verificação de licença do plugin Dissero não pôde ser executada neste computador (Python 3 ausente ou com defeito). Sem ela o plugin não pode ser utilizado. Instale o Python 3 (python.org) e abra uma nova sessão, ou entre em contato com a Dissero."
 MSG_CASCA="${PROVENIENCIA}A verificação de licença do plugin Dissero não pôde ser executada neste computador (Python 3 ausente ou com defeito). Esta é a cópia leve do plugin, a da conta: a licença é conferida pelo conector dissero a cada uso, pelo login autorizado da banca, e nada é bloqueado aqui. Se uma skill do plugin disser que a licença não foi reconhecida, conecte o conector dissero com o e-mail liberado pela banca."
+MSG_TEMPO="${PROVENIENCIA}A verificação de licença do plugin Dissero não terminou a tempo (computador ou rede lentos). Sem ela o plugin não pode ser utilizado. Tente de novo em instantes; se continuar, abra uma nova sessão ou entre em contato com a Dissero."
+MSG_CASCA_TEMPO="${PROVENIENCIA}A verificação de licença do plugin Dissero não terminou a tempo (computador ou rede lentos). Esta é a cópia leve do plugin, a da conta: a licença é conferida pelo conector dissero a cada uso, pelo login autorizado da banca, e nada é bloqueado aqui."
+sem_tempo() {
+  # Fora de sessão do Dissero, máquina lenta não barra a mensagem (21/12/2026); a skill, se abrir, passa pelo PreToolUse.
+  [ -f "$_ER" ] && [ -z "$_DENTRO$_INVOCA" ] && exit 0
+  MSG="$MSG_TEMPO"; MSG_CASCA="$MSG_CASCA_TEMPO"; bloquear
+}
 bloquear() {
   [ "$COWORK" -eq 1 ] && exit 0
   if [ "$EVENTO" = uso ]; then
@@ -103,8 +116,12 @@ _PYW() { _W=""; case "$1" in */*) _W="$1"; return ;; esac; local IFS=:; for _d i
 # que fazia cada hook recompilar o próprio módulo a cada chamada (gate_entrega: 0,38 s contra 0,20 s).
 unset PYTHONDONTWRITEBYTECODE; export PYTHONPYCACHEPREFIX="${HOME:-/tmp}/.dissero/pycache"
 _PYOK="${HOME:-/tmp}/.dissero/python_ok"
-PY=""; for _v in 1 2; do for _c in python3 python "py -3" /opt/homebrew/bin/python3 /usr/local/bin/python3; do _PYW "${_c%% *}"; [ -n "$_W" ] || continue; case "$_W" in */WindowsApps/*) [ "$_v" = 2 ] || continue ;; *) [ "$_v" = 1 ] || continue ;; esac; _M=""; [ -f "$_PYOK" ] && { IFS= read -r _M < "$_PYOK" || :; }; _X="${_M##*|}"; if [ -n "$_PYOK" ] && [ "$_PYOK" -nt "$_W" ] && [ "${_M%|*}" = "$_c|$_W" ]; then case "$_X" in *" "*|"") PY="$_c" ;; *) if [ -x "$_X" ]; then PY="$_X"; else PY="$_c"; fi ;; esac; break 2; fi; $_c -c "import sys; sys.exit(sys.version_info < (3, 9))" </dev/null >/dev/null 2>&1 && { PY="$_c"; _X="$($_c -c "import sys; print(sys.executable)" </dev/null 2>/dev/null)"; _X="${_X%$'\r'}"; _X="${_X//\\/\/}"; case "$_X" in *" "*|"") ;; *) [ -x "$_X" ] && PY="$_X" ;; esac; [ -n "$_PYOK" ] && mkdir -p "${_PYOK%/*}" 2>/dev/null && printf '%s' "$_c|$_W|$_X" > "$_PYOK.$$" 2>/dev/null && mv -f "$_PYOK.$$" "$_PYOK" 2>/dev/null; break 2; }; done; done
-[ -n "$PY" ] || bloquear
+# A 2ª sonda é lida com «read -t», não com «$(…)»: o neto de um lançador morto segurava o tubo e o prazo não valia (medido no
+# Linux). Nada de arquivo em HOME: sem gravação ali, ou com disco lento, o gate liberava o que negava.
+# Só vale caminho de linha única, de arquivo executável chamado python*; no resto fica o comando que passou na 1ª sonda.
+# Teto de 4096 caracteres: o «read» de tubo vai byte a byte, e uma saída enorme comia o orçamento do julgamento.
+PY=""; for _v in 1 2; do for _c in python3 python "py -3" /opt/homebrew/bin/python3 /usr/local/bin/python3; do _PYW "${_c%% *}"; [ -n "$_W" ] || continue; case "$_W" in */WindowsApps/*) [ "$_v" = 2 ] || continue ;; *) [ "$_v" = 1 ] || continue ;; esac; _M=""; [ -f "$_PYOK" ] && { IFS= read -r _M < "$_PYOK" || :; }; _X="${_M##*|}"; if [ -n "$_PYOK" ] && [ "$_PYOK" -nt "$_W" ] && [ "${_M%|*}" = "$_c|$_W" ]; then case "$_X" in *" "*|"") PY="$_c" ;; *) if [ -f "$_X" ] && [ -x "$_X" ]; then PY="$_X"; else PY="$_c"; fi ;; esac; break 2; fi; _dsr_lim $_c -c "import sys; sys.exit(sys.version_info < (3, 9))" </dev/null >/dev/null 2>&1; _RS=$?; [ "$_RS" = 0 ] || { _dsr_estourou && _ESTOUROU=1; }; [ "$_RS" = 0 ] && { PY="$_c"; _X=""; _dsr_resta; IFS= read -r -d '' -n 4096 -t "$_RESTA" _X < <(_dsr_lim $_c -c "import sys; print(sys.executable)" </dev/null 2>/dev/null); _X="${_X%$'\n'}"; _X="${_X%$'\r'}"; _X="${_X//\\/\/}"; case "$_X" in *$'\n'*) _X="" ;; esac; case "${_X##*/}" in python*|Python*) ;; *) _X="" ;; esac; case "$_X" in *" "*|"") ;; *) [ -f "$_X" ] && [ -x "$_X" ] && PY="$_X" ;; esac; [ -n "$_X" ] && [ -n "$_PYOK" ] && mkdir -p "${_PYOK%/*}" 2>/dev/null && printf '%s' "$_c|$_W|$_X" > "$_PYOK.$$" 2>/dev/null && mv -f "$_PYOK.$$" "$_PYOK" 2>/dev/null; break 2; }; done; done
+[ -n "$PY" ] || { [ -n "$_ESTOUROU" ] && sem_tempo; bloquear; }
 
 # Gate como módulo importado (08/12/2026): pelo caminho, o Python recompila o arquivo inteiro a cada chamada;
 # pelo _rodar_hook.py (rodado pelo caminho, então a pasta do caso nunca entra no sys.path) usa o .pyc guardado.
@@ -119,6 +136,9 @@ if [ -f "$_ER" ] && [ -z "$_DENTRO$_INVOCA" ]; then
   case "$RC" in 0|124|137|142) exit 0 ;; esac
   bloquear
 fi
-$PY "${_G[@]}" <<<"$EV" 2>/dev/null; RC=$?
+# Dentro dela, o prazo é o que resta do orçamento, e a conferência que não termina bloqueia (25/12/2026).
+_VG=(); [ -f "$_ER" ] && { _dsr_resta; [ "$_RESTA" -ge 1 ] || sem_tempo; _dsr_vigia "$_RESTA"; }
+"${_VG[@]}" $PY "${_G[@]}" <<<"$EV" 2>/dev/null; RC=$?
+case "$RC" in 124|137|142) sem_tempo ;; esac
 [ "$RC" -eq 0 ] || bloquear
 exit 0

@@ -198,7 +198,13 @@ def transform(src_docx, out_docx, identidade="fragmento", driver=None, minuta_pe
         perfil_peca = _perfil_do_fragmento(escritorio)
     work = core.dir_de_trabalho("dsrvl_tf_")
     try:
-        core.unpack(src_docx, work)
+        try:
+            core.unpack(src_docx, work)
+        except core.PacoteAcimaDoTeto as erro:
+
+            print(f"ERRO: {erro}. Documento real não chega perto disso: confira o arquivo "
+                  "recebido. Nada foi gerado.")
+            sys.exit(2)
         core.LINKS_EXTERNOS.clear()
 
 

@@ -83,6 +83,7 @@
 import sys, os, re, json, argparse, subprocess, hashlib, html, math, shutil, tempfile, zipfile
 import datetime
 import xml.etree.ElementTree as ET
+from xml.parsers import expat as _expat
 
 try:
     sys.stdout.reconfigure(encoding="utf-8")
@@ -2735,7 +2736,8 @@ def cmd_avancar(args):
 
     if F == "conselho" and novo_status == "concluida":
         conselho_ok, _acordao, conselho_motivos = _reverificar_conselho(
-            args.artefato.strip(), st["risco"], None, session_id=st.get("session_id"))
+            args.artefato.strip(), st["risco"], None, session_id=st.get("session_id"),
+            state_path=getattr(args, "state", None), st=st)
         if not conselho_ok:
             novo_status, motivos = "bloqueada", conselho_motivos
         else:
@@ -2939,7 +2941,213 @@ def _ledger_do_caso(session_id=None):
     return None
 
 
-def _reverificar_conselho(cs_path, peca_risco, transcritos=None, session_id=None):
+def _caso_id_da_peca(st):
+    """O código opaco do caso gravado no PECA_STATE (`caso-<12 hex>`), ou ''."""
+    cid = st.get("caso_id") if isinstance(st, dict) else None
+    return cid if isinstance(cid, str) and _RE_CASO_ID.match(cid) else ""
+
+
+def _caso_id_da_pasta(raiz):
+    """O código do CASO_ID.json da pasta, ou '' (sem arquivo, ilegível ou sem o módulo do caso)."""
+    try:
+        cid = caso_raiz.ler_caso_id(raiz) if caso_raiz is not None else None
+    except Exception:
+        cid = None
+    return cid if isinstance(cid, str) and _RE_CASO_ID.match(cid) else ""
+
+
+def _raiz_da_peca(gate, state_path, st):
+    'A raiz do caso da peça (a do PECA_STATE; sem ela, a da peça canônica), ou None: a mesma'
+
+    raiz = _raiz_de(gate, state_path)
+    canon = st.get("arquivo_canonico") if isinstance(st, dict) else None
+    if not raiz and _full_str(canon):
+        raiz = _raiz_de(gate, canon.strip())
+    return raiz
+
+
+def _msg_conselho_de_outro_caso(o_que, de_onde):
+    return (f"conselho NÃO liberou (conselho_de_outro_caso): {o_que} {de_onde}, e o acórdão de um "
+            f"caso não libera a peça de outro. Submeta ESTA "
+            f"peça à turma na pasta deste caso (`conselho_sessao.py abrir`, depois o lint e os "
+            f"votos) e registre o status dela com "
+            f"{_codigo('estado_peca.py avancar --fase conselho --artefato ' + _citar_partes('<pasta deste caso>/CONSELHO_STATUS.json'))}. "
+            f"{FRASE_MARCADOR}")
+
+
+def _caso_id_do_caso_da_peca(state_path, st):
+    'O código do caso da peça: o gravado no PECA_STATE ou, sem ele (estado iniciado antes de a'
+
+
+    cid = _caso_id_da_peca(st)
+    if cid or not _full_str(state_path):
+        return cid
+    try:
+        gate = _gate_entrega()
+        raiz = _raiz_da_peca(gate, state_path, st) if gate is not None else None
+    except Exception:
+        raiz = None
+    cid = _caso_id_da_pasta(raiz) if raiz else ""
+    if cid:
+        return cid
+
+
+
+
+    canon = st.get("arquivo_canonico") if isinstance(st, dict) else None
+    for caminho in (state_path, canon):
+        if not _full_str(caminho) or caso_raiz is None or not hasattr(caso_raiz, "caso_id_do_arquivo"):
+            continue
+        try:
+            acima = caso_raiz.caso_id_do_arquivo(caminho.strip(), None)
+        except Exception:
+            acima = None
+        if isinstance(acima, str) and _RE_CASO_ID.match(acima):
+            return acima
+    return ""
+
+
+def _codigo_do_status(cs):
+    cid = cs.get("caso_id") if isinstance(cs, dict) else None
+    return cid if isinstance(cid, str) and _RE_CASO_ID.match(cid) else ""
+
+
+def _status_com_codigo_de_outro_caso(st, cs, state_path=None):
+    'O status do Conselho traz o código do caso em que a sessão foi aberta (`caso_id`, gravado'
+
+
+
+
+    cid_peca = _caso_id_do_caso_da_peca(state_path, st)
+    cid_status = _codigo_do_status(cs)
+    if not (cid_peca and cid_status):
+        return None
+    if cid_peca == cid_status:
+        return None
+    return _msg_conselho_de_outro_caso(
+        "o status do Conselho", f"traz o código de outro caso ({cid_status}; o desta peça é {cid_peca})")
+
+
+def _status_sem_vinculo_com_o_caso(state_path, st, cs, sessao_do_status):
+    'Peça de risco alto cujo caso tem código: a falta de prova não libera. O status tem de'
+
+
+
+
+
+
+
+
+    cid_peca = _caso_id_do_caso_da_peca(state_path, st)
+    if not cid_peca or _codigo_do_status(cs):
+        return None
+    sessao = _str_ou_vazio(sessao_do_status)
+    if sessao and sessao == _str_ou_vazio(st.get("session_id") if isinstance(st, dict) else None):
+        return None
+    raiz_sessao = None
+    if sessao and caso_raiz is not None and hasattr(caso_raiz, "raiz_da_sessao"):
+        try:
+            raiz_sessao = caso_raiz.raiz_da_sessao(sessao)
+        except Exception:
+            raiz_sessao = None
+    if raiz_sessao:
+        cid_sessao = _caso_id_da_pasta(raiz_sessao)
+        if cid_sessao == cid_peca:
+            return None
+
+
+        try:
+            gate = _gate_entrega()
+            raiz_peca = _raiz_da_peca(gate, state_path, st) if gate is not None else None
+            cid_pasta = _caso_id_da_pasta(raiz_peca) if raiz_peca else ""
+            aninhado = bool(cid_sessao and cid_pasta and cid_sessao != cid_pasta)
+            if raiz_peca and not aninhado and gate._mesmo_caso(raiz_peca, raiz_sessao):
+                return None
+        except Exception:
+            pass
+    de_quem = f"da sessão «{sessao}»" if sessao else "sem sessão declarada"
+    return (f"conselho NÃO liberou (conselho_sem_vinculo_com_o_caso): o status do Conselho "
+            f"({de_quem}) não traz o código deste caso ({cid_peca}), a sessão dele não é a desta "
+            f"peça e não está registrada nesta pasta de caso. Em risco alto, o acórdão só libera "
+            f"a peça do caso em que a turma se reuniu. Submeta ESTA peça à turma na pasta deste "
+            f"caso (`conselho_sessao.py abrir`, depois o lint e os votos): a sessão aberta aqui "
+            f"nasce com o código do caso. {FRASE_MARCADOR}")
+
+
+def _registro_de_outro_caso(state_path, st, sessao_do_status, session_id, ledger_indicado, o_que=None):
+    'O registro de trabalho que confere os votos tem de ser do caso da peça, venha de onde vier:'
+
+
+
+
+
+    raiz_sessao = None
+    if caso_raiz is not None and hasattr(caso_raiz, "raiz_da_sessao"):
+        try:
+            raiz_sessao = caso_raiz.raiz_da_sessao(_str_ou_vazio(sessao_do_status))
+        except Exception:
+            raiz_sessao = None
+    if raiz_sessao:
+        alheio = _conselho_de_outro_caso(
+            state_path, st, os.path.join(raiz_sessao, NOME_LEDGER), session_id,
+            o_que=o_que or f"o registro de trabalho ({NOME_LEDGER}) da sessão declarada no status do Conselho")
+        if alheio:
+            return alheio
+    if _full_str(ledger_indicado):
+        gate = _gate_entrega()
+        tem_caso = _caso_id_da_peca(st) or (gate is None) or _raiz_da_peca(gate, state_path, st)
+        if tem_caso:
+            return _conselho_de_outro_caso(
+                state_path, st, ledger_indicado.strip(), session_id,
+                o_que=f"o registro de trabalho ({NOME_LEDGER}) indicado por DSR_PROV_LEDGER")
+    return None
+
+
+def _conselho_de_outro_caso(state_path, st, arquivo, session_id=None, o_que="o status do Conselho"):
+    'O acórdão de um caso não libera a peça de outro. `arquivo` (o CONSELHO_STATUS.json ou o'
+
+
+
+
+
+
+
+    gate = _gate_entrega()
+    if gate is None:
+        return (f"conselho NÃO liberou (conferencia_indisponivel): a regra de pasta de caso do "
+                f"plugin ({GATE_ENTREGA}) não carregou, e sem ela não se sabe de que caso é "
+                f"{o_que}. Atualize ou reinstale o plugin e reexecute o `pode-entregar`. "
+                f"{FRASE_MARCADOR}")
+    try:
+        st = st if isinstance(st, dict) else {}
+        raiz_alheia = _caso_alheio(gate, state_path, st, arquivo)
+        if raiz_alheia:
+
+
+
+
+
+            cid_peca, cid_arquivo = _caso_id_da_peca(st), _caso_id_da_pasta(raiz_alheia)
+            if cid_peca and cid_arquivo:
+                mesmo = cid_peca == cid_arquivo
+            elif _raiz_da_peca(gate, state_path, st):
+                mesmo = False
+            else:
+                import conselho_gate
+                raiz_sessao = conselho_gate.pasta_do_caso(_str_ou_vazio(session_id) or None)[0]
+                mesmo = bool(raiz_sessao) and gate._mesmo_caso(raiz_sessao, raiz_alheia)
+            if mesmo:
+                raiz_alheia = None
+    except Exception as e:
+        return (f"conselho NÃO liberou (conferencia_indisponivel): não foi possível conferir de "
+                f"que caso é {o_que} ({e}). {FRASE_MARCADOR}")
+    if not raiz_alheia:
+        return None
+    return _msg_conselho_de_outro_caso(o_que, f"fica na pasta de outro caso ({raiz_alheia})")
+
+
+def _reverificar_conselho(cs_path, peca_risco, transcritos=None, session_id=None, state_path=None,
+                          st=None):
     'Anti-autocertificação: RE-INVOCA conselho_gate.py sobre o CONSELHO_STATUS.json apontado.'
 
 
@@ -2952,6 +3160,11 @@ def _reverificar_conselho(cs_path, peca_risco, transcritos=None, session_id=None
         return (False, "", [recusa])
     if not os.path.exists(cs_path):
         return (False, "", [f"conselho: CONSELHO_STATUS.json não encontrado: {cs_path}"])
+    if _full_str(state_path):
+
+        alheio = _conselho_de_outro_caso(state_path, st, cs_path, session_id)
+        if alheio:
+            return (False, "", [alheio])
     try:
         raw = open(cs_path, encoding="utf-8").read()
 
@@ -2961,6 +3174,15 @@ def _reverificar_conselho(cs_path, peca_risco, transcritos=None, session_id=None
             sessao_do_status = _cs.get("session_id") if isinstance(_cs, dict) else None
         except Exception:
             _cs, sessao_do_status = None, None
+        if _full_str(state_path):
+            alheio = (_status_com_codigo_de_outro_caso(st, _cs, state_path)
+
+
+
+                      or _registro_de_outro_caso(state_path, st, sessao_do_status, session_id, None,
+                                                 o_que="a sessão declarada no status do Conselho"))
+            if alheio:
+                return (False, "", [alheio])
 
 
         if isinstance(_cs, dict) and _cs.get("fase") == "devolvido":
@@ -2990,6 +3212,12 @@ def _reverificar_conselho(cs_path, peca_risco, transcritos=None, session_id=None
 
 
             ledger = os.environ.get("DSR_PROV_LEDGER")
+            if _full_str(state_path):
+                alheio = _registro_de_outro_caso(state_path, st, sessao_do_status, session_id, ledger)
+                if not alheio and peca_risco == "alto":
+                    alheio = _status_sem_vinculo_com_o_caso(state_path, st, _cs, sessao_do_status)
+                if alheio:
+                    return (False, "", [alheio])
             if _full_str(ledger):
                 cmd += ["--proveniencia", ledger.strip()]
             else:
@@ -2998,6 +3226,18 @@ def _reverificar_conselho(cs_path, peca_risco, transcritos=None, session_id=None
                 recusa = _ledger_do_caso(sessao)
                 if recusa:
                     return (False, "", [recusa])
+                if _full_str(state_path):
+
+
+
+                    import conselho_gate
+                    raiz_ledger = conselho_gate.pasta_do_caso(sessao)[0]
+                    alheio = (_conselho_de_outro_caso(
+                        state_path, st, os.path.join(raiz_ledger, NOME_LEDGER), session_id,
+                        o_que=f"o registro de trabalho ({NOME_LEDGER}) da sessão declarada no status do Conselho")
+                        if raiz_ledger else None)
+                    if alheio:
+                        return (False, "", [alheio])
                 cmd += ["--proveniencia", NOME_LEDGER]
                 if sessao:
                     cmd += ["--session-id", sessao]
@@ -3157,11 +3397,9 @@ def _texto_docx(docx_path, tabelas=False):
         return ""
     try:
         with zipfile.ZipFile(docx_path) as z:
-            with z.open("word/document.xml") as fh:
-                _raw = fh.read(32 * 1024 * 1024 + 1)
-            if len(_raw) > 32 * 1024 * 1024 or re.search(rb"<!\s*(?:DOCTYPE|ENTITY)\b", _raw, re.I):
-                return ""
-            corpo = ET.fromstring(_raw).find(_W + "body")
+
+
+            corpo = ET.fromstring(_ler_parte_segura(z, "word/document.xml")).find(_W + "body")
     except Exception:
         return ""
     if corpo is None:
@@ -3906,7 +4144,7 @@ def _conferir_entrega(st, args):
     cs_path = args.conselho_status or st["fases"].get("conselho", {}).get("artefato")
     conselho_ok, conselho_acordao, conselho_motivos = _reverificar_conselho(
         cs_path, st["risco"], _str_ou_vazio(getattr(args, "transcritos", None)),
-        session_id=st.get("session_id"))
+        session_id=st.get("session_id"), state_path=getattr(args, "state", None), st=st)
     motivos += conselho_motivos
     motivos += _versao_julgada(st, cs_path, (_dados or {}).get("arquivo_canonico"))
 
@@ -4017,11 +4255,38 @@ _LIMITE_PARTE_DOCX = 32 * 1024 * 1024
 _RX_XML_PROIBIDO = re.compile(rb"<!\s*(?:DOCTYPE|ENTITY)\b", re.I)
 
 
+class _DeclaracaoRecusada(Exception):
+    pass
+
+
+def _recusar_declaracao(*_args):
+    raise _DeclaracaoRecusada()
+
+
+def _declara_doctype_ou_entidade(raw):
+    'True se o XML declara DOCTYPE ou entidade, em QUALQUER codificação. Quem responde é o'
+
+
+
+    sonda = _expat.ParserCreate()
+    sonda.StartDoctypeDeclHandler = _recusar_declaracao
+    sonda.EntityDeclHandler = _recusar_declaracao
+    try:
+        sonda.Parse(raw, True)
+    except _DeclaracaoRecusada:
+        return True
+    except (_expat.ExpatError, LookupError, ValueError, UnicodeError):
+        return False
+    return False
+
+
 def _ler_parte_segura(z, nome, limite=_LIMITE_PARTE_DOCX):
     with z.open(nome) as fh:
         raw = fh.read(limite + 1)
-    if len(raw) > limite or _RX_XML_PROIBIDO.search(raw):
-        raise ValueError(f"parte {nome} recusada (teto ou DOCTYPE/ENTITY)")
+    if len(raw) > limite:
+        raise ValueError(f"parte {nome} recusada (teto)")
+    if _RX_XML_PROIBIDO.search(raw) or _declara_doctype_ou_entidade(raw):
+        raise ValueError(f"parte {nome} recusada (DOCTYPE/ENTITY)")
     return raw
 
 

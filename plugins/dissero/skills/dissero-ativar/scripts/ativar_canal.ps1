@@ -28,15 +28,17 @@ esta no docstring dele.
 Uso:
   powershell -NoProfile -ExecutionPolicy Bypass -File .\ativar_canal.ps1
   ... -SemInstalar          grava a declaracao e nao roda o install
-  ... -Token <t>            pula o /mcp (reparo e teste)
+  ... -TokenStdin           pula o /mcp e le o token da entrada padrao (reparo e teste); o token
+                            nunca vem na linha de comando: -Token <t> e recusado, com a saida 2
   ... -Credenciais <arq>    outro store do login (teste)
   ... -Trava <arquivo>      outra trava de instalacao (teste)
   ... -PastaEstado <pasta>  onde vai a marca de pendencia (teste)
-Saidas: 0 ok (inclusive instalacao ja em andamento), 1 erro do proprio PowerShell, 3 o canal
+Saidas: 0 ok (inclusive instalacao ja em andamento), 1 erro do proprio PowerShell, 2 token na linha
+de comando ou -TokenStdin sem token valido na entrada padrao (nada foi gravado), 3 o canal
 recusou (com o texto da recusa; inclusive licenca vencida ou aguardando ativacao, o HTTP 403 da
 guarda), 4 canal inacessivel, resposta sem token, ou canal que respondeu sem concluir (o HTTP 503
 da guarda, ou erro JSON-RPC com HTTP 200), 5 a gravacao nao conferiu, 6 o install falhou, 8
-settings ilegivel (o settings nao foi tocado; com -Token, ou se o arquivo ficou ilegivel durante a
+settings ilegivel (o settings nao foi tocado; com -TokenStdin, ou se o arquivo ficou ilegivel durante a
 chamada ao canal, a linha 'cofre:' ja saiu e o token desta maquina ja esta no cofre), 9 settings
 em uso ou sendo gravado por outro programa (nenhuma configuracao do advogado mudou; se a linha
 'cofre:' saiu antes, a licenca ja vale e so a declaracao falta), ou gravado e nao relido (a
@@ -59,6 +61,7 @@ param(
     [string]$Settings = (Join-Path $(if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $HOME '.claude' }) 'settings.json'),
     [string]$Credenciais = (Join-Path $(if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $HOME '.claude' }) '.credentials.json'),
     [string]$Token,
+    [switch]$TokenStdin,
     [string]$Trava = (Join-Path $HOME '.dissero\instalacao.lock'),
     [string]$PastaEstado = (Join-Path $HOME '.dissero'),
     [switch]$SemInstalar
@@ -403,36 +406,171 @@ function TrocarAtomico([string]$caminho, [byte[]]$bytes, [switch]$Cas, [byte[]]$
         if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
     }
 }
-# A copia NUNCA guarda credencial em texto puro: a mesma redacao do ativar_canal.py, por NOME DE
-# CHAVE e so dentro dos dicionarios que guardam credencial (`headers` de marketplace, `env` do
-# advogado). Quando nada ha a redigir, os bytes originais vao verbatim.
+# A copia NUNCA guarda credencial em texto puro: a mesma redacao do ativar_canal.py (ver O REDATOR
+# AMPLIADO la, Aikido 1413717330). Por NOME DE CHAVE: em `headers` sai todo valor menos os de
+# $CABECALHOS_INOCUOS; em `env`, o de nome que casa com $NOMES_SIGILOSOS; em qualquer profundidade,
+# o de nome que casa com $NOMES_SIGILOSOS_FORTES e nao termina em $SUFIXOS_NAO_SIGILOSOS, mesmo
+# quando o valor e lista ou objeto. Por POSICAO: em lista de argumentos, o item que segue uma opcao
+# de nome sigiloso e o item `--opcao=<v>`. Pela FORMA: todo texto que casa com
+# $RX_FORMA_DE_CREDENCIAL. As listas e a expressao sao as do .py (o teste confere a paridade).
+# Quando nada ha a redigir, os bytes originais vao verbatim.
 $MARCADOR_OMITIDO = '<omitido pelo plugin>'
-$NOMES_SIGILOSOS = @('token', 'secret', 'key', 'password', 'passphrase', 'auth', 'senha')
+$NOMES_SIGILOSOS = @('token', 'secret', 'key', 'password', 'passphrase', 'auth', 'senha', 'cookie', 'credential', 'bearer', 'segredo', 'passwd', 'pwd', 'pass', 'private', 'signature', 'credencial', 'passcode', 'sessionid', 'session_id', 'session-id')
 $DICIONARIOS_SIGILOSOS = @('headers', 'env')
+$NOMES_SIGILOSOS_FORTES = @('token', 'secret', 'password', 'passphrase', 'senha', 'cookie', 'credential', 'bearer', 'segredo', 'passwd', 'authorization', 'apikey', 'api_key', 'api-key', 'pwd', 'private_key', 'privatekey', 'private-key', 'signature', 'credencial', 'passcode', 'sessionid', 'session_id', 'session-id')
+$SUFIXOS_NAO_SIGILOSOS = @('helper', 'export', 'refresh', 'tokens')
+$CABECALHOS_INOCUOS = @('accept', 'accept-encoding', 'accept-language', 'content-type', 'user-agent')
+# A SEGUNDA RODADA DO REDATOR (ver o bloco de mesmo nome no ativar_canal.py, com o residuo declarado):
+# em `args` so o nome da opcao fica; o `env` de um servidor sai inteiro; `headers` em lista sai; par
+# nome/valor de nome sigiloso perde o valor; `url` com consulta sai; comando `...Helper` que so
+# imprime um literal sai; o nome casa tambem por palavra; numero sob nome sigiloso sai; e a forma e
+# procurada no texto inteiro. As listas e as expressoes abaixo sao as do .py, letra por letra.
+# A TERCEIRA RODADA (ver o bloco de mesmo nome no ativar_canal.py): `*` depois de `:` ou `=` e curinga
+# de regra de permissao, nao valor; nome que termina em $SUFIXOS_SIGILOSOS; mais palavras, prefixos
+# e formas; ajudante que imprime literal em qualquer ponto do texto.
+$PALAVRAS_SIGILOSAS = @('auth', 'pass', 'key', 'sig', 'pat', 'jwt', 'cred', 'creds', 'chave', 'psw', 'webhook')
+$SUFIXOS_SIGILOSOS = @('key')
+# A QUARTA RODADA (ver o bloco de mesmo nome no ativar_canal.py): nome de loja, servidor ou plugin nao
+# e nome de credencial; valor de chaveamento e limite `*_TOKENS` numerico em `env` ficam; chave
+# terminada em `headers` vale como `headers`. A chave repetida no JSON nao e vista aqui (residuo).
+$NOMES_DE_ITEM = @('extraknownmarketplaces', 'mcpservers', 'enabledplugins')
+$VALORES_DE_CHAVEAMENTO = @('0', '1', 'true', 'false', 'yes', 'no', 'on', 'off')
+$RX_SO_ALGARISMOS = '^[0-9]{1,9}$'
+$RX_PALAVRAS_DO_NOME = '[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+'
+$RX_SO_OPCAO = '^(?:-[A-Za-z]|--[A-Za-z][A-Za-z0-9-]*)$'
+$RX_IMPRIME_LITERAL = '(?<![a-z0-9_-])(?:echo|printf|print|write-output|write-host)(?![a-z0-9_-])|<<<'
+$RX_FORMA_DE_CREDENCIAL = '(?:^\s*|[:=]\s*[\x22\x27]?)(?:bearer|basic|token|apikey)\s+\S+|(?<![a-z0-9])bearer\s+[a-z0-9._~+/=-]{16,}|(?<=[a-z0-9+.-])://(?!git@)[^/\s@]+@|(?<![a-z0-9])(?:sk-|ghp_|gho_|ghs_|ghu_|github_pat_|glpat-|xox[abprs]-|xapp-|sk_live_|sk_test_|rk_live_|tvly-|ctx7sk-|ya29\.|dsrr_|akia|aiza)[a-z0-9_-]{16,}|(?<![a-z0-9])(?:hf_|npm_)[a-z0-9]{30,}(?![a-z0-9_])|-----BEGIN [a-z ]*PRIVATE KEY-----|(?<![a-z0-9_-])sshpass\s+-p\s*\S|(?<![a-z0-9_-])mysql[a-z]*\s[^|;&]{0,200}?-p[^\s-]|(?<![a-z0-9])eyj[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}\.|(?:token|secret|passw|passphrase|senha|segredo|cookie|credential|credencial|apikey|pwd|signature|sessionid|webhook|(?:auth|authorization|pass|key|sig)(?![a-z])|(?<![a-z])(?:chave|jwt|creds?|psw|bearer)(?![a-z]))[a-z0-9_.-]{0,64}[\x22\x27]?\s*[:=]\s*[\x22\x27]?[^\s\x22\x27&*]|(?<![a-z0-9-])--?[a-z0-9-]{0,64}(?:token|secret|passw|passphrase|senha|segredo|cookie|credential|credencial|apikey|pwd|signature|sessionid|webhook|(?:auth|authorization|pass|key|sig)(?![a-z])|(?<![a-z])(?:chave|jwt|creds?|psw|bearer)(?![a-z]))[a-z0-9-]{0,64}\s+[^\s*-]|(?<![a-z0-9-])(?:-u|--user)(?:=|\s*)(?![0-9]+:[0-9]+(?![^\s)]))[^\s:=]{2,}:[^\s*]'
+$CHAVES_DE_SERVIDOR = @('command', 'args', 'url')
+$OPCOES_RX = [System.Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant'
 
+function TemPalavraSigilosa([string]$nome) {
+    # Por PALAVRA do nome (`clientAuth`, `DB_PASS`): sem IgnoreCase, a expressao separa pelo camelCase.
+    foreach ($m in [regex]::Matches($nome, $RX_PALAVRAS_DO_NOME)) {
+        if ($PALAVRAS_SIGILOSAS -ccontains $m.Value.ToLowerInvariant()) { return $true }
+    }
+    return $false
+}
 function ESigiloso([string]$nome) {
     $n = $nome.ToLowerInvariant()
     foreach ($s in $NOMES_SIGILOSOS) { if ($n.Contains($s)) { return $true } }
-    return $false
+    return (TemPalavraSigilosa $nome)
 }
-function RedigirParaCopia($o, [string]$dono) {
+function EForte([string]$nome) {
+    $n = $nome.ToLowerInvariant()
+    foreach ($s in $SUFIXOS_NAO_SIGILOSOS) { if ($n.EndsWith($s, [System.StringComparison]::Ordinal)) { return $false } }
+    foreach ($s in $NOMES_SIGILOSOS_FORTES) { if ($n.Contains($s)) { return $true } }
+    foreach ($s in $SUFIXOS_SIGILOSOS) { if ($n.EndsWith($s, [System.StringComparison]::Ordinal)) { return $true } }
+    return (TemPalavraSigilosa $nome)
+}
+function NomeGuardaCredencial([string]$nome, [string]$dono) {
+    if ($dono.EndsWith('headers', [System.StringComparison]::Ordinal)) { return -not ($CABECALHOS_INOCUOS -ccontains $nome.ToLowerInvariant()) }
+    if (($DICIONARIOS_SIGILOSOS -ccontains $dono) -and (ESigiloso $nome)) { return $true }
+    return (EForte $nome)
+}
+function OpcaoDe($item) {
+    # O nome da opcao de linha de comando em $item (`--api-key` -> `api-key`), ou ''.
+    if (($item -is [string]) -and $item.StartsWith('-', [System.StringComparison]::Ordinal)) {
+        return ($item.TrimStart('-').Split(@('='), 2, [System.StringSplitOptions]::None))[0]
+    }
+    return ''
+}
+function EInocuo([string]$nome, $valor, [string]$dono) {
+    # Valor que nao e credencial seja qual for o nome: o chaveamento e, em `env`, o limite numerico.
+    if ($valor -isnot [string]) { return $false }
+    if ($VALORES_DE_CHAVEAMENTO -ccontains $valor.ToLowerInvariant()) { return $true }
+    return ($dono -ceq 'env') -and $nome.ToLowerInvariant().EndsWith('tokens', [System.StringComparison]::Ordinal) -and
+        [regex]::IsMatch($valor, $RX_SO_ALGARISMOS)
+}
+function EValor($v) {
+    # Valor que pode ser credencial: texto, lista, objeto ou numero. Nulo e booleano nunca.
+    if ($null -eq $v -or $v -is [bool]) { return $false }
+    return ($v -is [string]) -or ($v -is [System.Management.Automation.PSCustomObject]) -or
+        ($v -is [System.Collections.IEnumerable]) -or ($v -is [System.ValueType])
+}
+function ELista($v) {
+    return ($v -is [System.Collections.IEnumerable]) -and ($v -isnot [string])
+}
+function RedigirArgs($lista) {
+    # Lista `args`: fica o NOME da opcao (`--porta`, `-y`); todo valor sai.
+    $saida = New-Object System.Collections.ArrayList
+    foreach ($x in $lista) {
+        if (($x -is [System.Management.Automation.PSCustomObject]) -or (ELista $x)) {
+            [void]$saida.Add((RedigirParaCopia $x '' $false))
+        } elseif (($null -eq $x) -or ($x -is [bool]) -or (($x -is [string]) -and [regex]::IsMatch($x, $RX_SO_OPCAO))) {
+            [void]$saida.Add($x)
+        } else {
+            [void]$saida.Add($MARCADOR_OMITIDO)
+        }
+    }
+    return , $saida.ToArray()
+}
+function RedigirParaCopia($o, [string]$dono, [bool]$servidor = $false) {
     if ($o -is [System.Management.Automation.PSCustomObject]) {
         $saida = [pscustomobject]@{}
+        $nomes = @($o.PSObject.Properties | ForEach-Object { $_.Name })
+        $deServidor = $servidor
+        foreach ($c in $CHAVES_DE_SERVIDOR) { if ($nomes -ccontains $c) { $deServidor = $true } }
+        $nomeDoPar = $null
+        foreach ($c in @('name', 'key')) {
+            if ($null -eq $nomeDoPar) {
+                foreach ($prop in $o.PSObject.Properties) {
+                    if (($prop.Name -ceq $c) -and ($prop.Value -is [string])) { $nomeDoPar = $prop.Value }
+                }
+            }
+        }
+        $parSigiloso = ($null -ne $nomeDoPar) -and -not ($CABECALHOS_INOCUOS -ccontains $nomeDoPar.ToLowerInvariant()) -and
+            ((ESigiloso $nomeDoPar) -or (EForte $nomeDoPar))
         foreach ($prop in $o.PSObject.Properties) {
-            $valor = $null
-            if (($DICIONARIOS_SIGILOSOS -contains $dono) -and ($prop.Value -is [string]) -and (ESigiloso $prop.Name)) {
+            $v = $prop.Value
+            $kl = $prop.Name.ToLowerInvariant()
+            if ((-not (EValor $v)) -or (EInocuo $prop.Name $v $dono)) {
+                $valor = $v
+            } elseif (-not (($NOMES_DE_ITEM -ccontains $dono) -and ($v -is [System.Management.Automation.PSCustomObject])) -and
+                      (NomeGuardaCredencial $prop.Name $dono)) {
+                $valor = $MARCADOR_OMITIDO
+            } elseif ($kl.EndsWith('headers', [System.StringComparison]::Ordinal) -and ((ELista $v) -or ($v -is [string]))) {
+                $valor = $MARCADOR_OMITIDO
+            } elseif (($kl -ceq 'env') -and $deServidor -and ($v -is [System.Management.Automation.PSCustomObject])) {
+                $valor = [pscustomobject]@{}
+                foreach ($pe in $v.PSObject.Properties) {
+                    $ve = $pe.Value
+                    if (EValor $ve) { $ve = $MARCADOR_OMITIDO }
+                    $valor | Add-Member -NotePropertyName $pe.Name -NotePropertyValue $ve -Force
+                }
+            } elseif (($kl -ceq 'args') -and (ELista $v)) {
+                $valor = RedigirArgs $v
+            } elseif (($kl -ceq 'value') -and $parSigiloso) {
+                $valor = $MARCADOR_OMITIDO
+            } elseif (($kl -ceq 'url') -and ($v -is [string]) -and $v.Contains('?')) {
+                $valor = $MARCADOR_OMITIDO
+            } elseif ($kl.EndsWith('helper', [System.StringComparison]::Ordinal) -and ($v -is [string]) -and
+                      [regex]::IsMatch($v, $RX_IMPRIME_LITERAL, $OPCOES_RX)) {
                 $valor = $MARCADOR_OMITIDO
             } else {
-                $valor = RedigirParaCopia $prop.Value ($prop.Name.ToLowerInvariant())
+                $valor = RedigirParaCopia $v $kl ($servidor -or ($kl -ceq 'mcpservers'))
             }
             $saida | Add-Member -NotePropertyName $prop.Name -NotePropertyValue $valor -Force
         }
         return $saida
     }
-    if ($o -is [System.Collections.IEnumerable] -and $o -isnot [string]) {
+    if (ELista $o) {
+        $lista = New-Object System.Collections.ArrayList
+        $anterior = ''
+        foreach ($x in $o) {
+            $opcao = OpcaoDe $x
+            $temIgual = ($x -is [string]) -and $x.Contains('=')
+            if (($x -is [string]) -and (($anterior -and -not $opcao) -or ($temIgual -and $opcao -and (EForte $opcao)))) {
+                [void]$lista.Add($MARCADOR_OMITIDO)
+            } else {
+                [void]$lista.Add((RedigirParaCopia $x $dono $servidor))
+            }
+            # So a opcao SEM valor embutido deixa o valor para o item seguinte.
+            if ($opcao -and -not $temIgual -and (EForte $opcao)) { $anterior = $opcao } else { $anterior = '' }
+        }
         # A virgula impede o PowerShell de desenrolar o array no pipeline e achatar a estrutura.
-        return , @($o | ForEach-Object { RedigirParaCopia $_ $dono })
+        return , $lista.ToArray()
     }
+    if (($o -is [string]) -and [regex]::IsMatch($o, $RX_FORMA_DE_CREDENCIAL, $OPCOES_RX)) { return $MARCADOR_OMITIDO }
     return $o
 }
 
@@ -617,11 +755,31 @@ function ValidarOrigemPinada([string]$origem) {
     if ($uri.Host -ine $hostPinado) { return $false }
     return $true
 }
-if (-not $Token) {
-    if (-not (ValidarOrigemPinada $Origem)) {
-        Write-Host 'ativar_canal: origem fora do pin esperado (exige https://dissero.bfldevlabs.studio sem userinfo e porta padrao).' -ForegroundColor Red
-        exit 4
+# O TOKEN NUNCA VEM NA LINHA DE COMANDO (Aikido 1413717259): ela aparece na lista de processos, na
+# telemetria e no historico do shell. -Token continua declarado so para ser recusado pelo nome; o
+# reparo entrega o token pela entrada padrao (-TokenStdin), redirecionada ou pelo pipeline.
+if ($PSBoundParameters.ContainsKey('Token')) {
+    Write-Host 'ativar_canal: o token da maquina nao se passa na linha de comando (ela aparece na lista de processos e no historico do shell). Nada foi gravado. No reparo, use -TokenStdin e entregue o token pela entrada padrao; a ativacao comum e pelo login.' -ForegroundColor Red
+    exit 2
+}
+# A ORIGEM vira a URL da loja na declaracao e no registro do Claude Code, e e para ela que o
+# headersHelper entrega o token da maquina: fora do endereco do canal nada e gravado, com o login ou
+# com o token informado (Aikido 1413717296). Antes do cofre.
+if (-not (ValidarOrigemPinada $Origem)) {
+    Write-Host 'ativar_canal: origem fora do pin esperado (exige https://dissero.bfldevlabs.studio sem userinfo e porta padrao).' -ForegroundColor Red
+    exit 4
+}
+$Token = ''
+if ($TokenStdin) {
+    $lido = $null
+    if ($MyInvocation.ExpectingInput) { $lido = @($input) | Select-Object -First 1 } else { $lido = [Console]::In.ReadLine() }
+    $Token = "$lido".Trim()
+    if ($Token -cnotmatch '^[A-Za-z0-9_-]{20,200}$') {
+        Write-Host 'ativar_canal: -TokenStdin nao recebeu um token de maquina pela entrada padrao (vazia ou fora da forma). Nada foi gravado.' -ForegroundColor Red
+        exit 2
     }
+}
+if (-not $Token) {
     $login = LerLogin $Credenciais $Origem
     if ($login.situacao -eq 'ausente') {
         Write-Host 'ativar_canal: nao ha login do conector dissero neste computador. Digite /mcp, escolha dissero e autentique com o e-mail liberado pela banca. Depois rode este comando de novo.' -ForegroundColor Red

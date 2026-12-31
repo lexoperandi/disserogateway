@@ -79,6 +79,19 @@
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
 import sys, os, json, argparse, time, re
 
 try:
@@ -212,13 +225,21 @@ def _d(x):
     return x if isinstance(x, dict) else {}
 
 
-def _carregar_ledger(path, session_id=None):
+def _carregar_ledger(path, session_id=None, desde=None, antigos=None, horas=None):
     'Ledger de proveniência (PROVENIENCIA.jsonl) escrito pelo hook SubagentStart.'
+
+
+
+
+
+
 
 
     if not path or not os.path.isfile(path):
         return None
     ids = set()
+    if not _id(session_id):
+        return ids
     try:
         with open(path, encoding="utf-8") as f:
             for linha in f:
@@ -231,18 +252,74 @@ def _carregar_ledger(path, session_id=None):
                     continue
                 if not isinstance(r, dict):
                     continue
-                if session_id and r.get("session_id") != session_id:
+                if r.get("evento") != "SubagentStart" or r.get("session_id") != session_id:
                     continue
                 aid = r.get("agent_id")
                 if isinstance(aid, str) and aid.strip():
+                    if desde is not None and (_epoch(r.get("ts")) or -1) < desde:
+                        if antigos is not None:
+                            antigos.add(aid.strip())
+                        continue
                     ids.add(aid.strip())
+                    if horas is not None and _epoch(r.get("ts")) is not None:
+                        horas[aid.strip()] = max(_epoch(r.get("ts")), horas.get(aid.strip(), 0))
     except Exception:
         return None
+    if antigos is not None:
+        antigos -= ids
     return ids
 
 
-def _prova_por_transcript(session_id, agente_id, override):
+def _raizes_do_harness():
+    'Onde o harness grava os transcripts: `~/.claude/projects` e, com a pasta de configuração do'
+
+    bases = [os.path.join(os.path.expanduser("~"), ".claude")]
+    cfg = os.environ.get("CLAUDE_CONFIG_DIR")
+    if _s(cfg):
+        bases.append(cfg.strip())
+    return [os.path.join(b, "projects") for b in bases]
+
+
+def _pasta_do_harness(pasta):
+    '`pasta` é a `subagents` de uma sessão, dentro da raiz do harness (caminho real, atalho'
+
+    try:
+        real = os.path.realpath(os.path.abspath(pasta))
+        if (os.path.basename(real) != "subagents"
+                or not any(_dentro(real, r) and _real(real) != _real(r) for r in _raizes_do_harness())):
+            return ""
+        return os.path.basename(os.path.dirname(real))
+    except (OSError, ValueError):
+        return ""
+
+
+def _falas_do_transcript(raiz, agente_id):
+    'As mensagens de assistente do `agent-<id>.jsonl` de `raiz` NA FORMA QUE O HARNESS GRAVA'
+
+
+
+
+
+    aid = _s(agente_id)
+    if not aid or not _s(raiz) or aid in (".", "..") or os.path.basename(aid) != aid:
+        return []
+    sessao = _pasta_do_harness(raiz)
+    if not sessao:
+        return []
+    arquivo = os.path.join(os.path.realpath(os.path.abspath(raiz)), f"agent-{aid}.jsonl")
+    if os.path.islink(arquivo) or not os.path.isfile(arquivo):
+        return []
+    return [d for d in _jsonl(arquivo)
+            if d.get("type") == "assistant" and d.get("isSidechain") is True
+            and d.get("agentId") == aid and d.get("sessionId") == sessao
+            and isinstance(_d(d.get("message")).get("model"), str)
+            and _d(d.get("message")).get("model").strip()]
+
+
+def _prova_por_transcript(session_id, agente_id, override, desde=None):
     'SEGUNDA VIA de proveniência.'
+
+
 
 
 
@@ -261,12 +338,67 @@ def _prova_por_transcript(session_id, agente_id, override):
         return False
     try:
         raiz = _vm._raiz_transcripts(session_id or "", override)
-        if not raiz:
-            return False
-        modelos, _efforts, _cam = _vm.ler_execucao(raiz, agente_id)
-        return bool(modelos)
+        falas = _falas_do_transcript(raiz, agente_id) if raiz else []
     except Exception:
         return False
+    if desde is None:
+        return bool(falas)
+    return any((_epoch(d.get("timestamp")) or -1) >= desde for d in falas)
+
+
+def _caminho_contabil(session_id):
+    'A contabilidade da sessão, FORA da pasta do caso, em que o mesmo hook `SubagentStart` repete a'
+
+
+    base = os.environ.get("DSR_CASO_BASE")
+    base = os.path.abspath(base.strip()) if _s(base) else os.path.join(os.path.expanduser("~"), ".dissero")
+    slug = "".join(c if c.isascii() and (c.isalnum() or c in "_-") else "_" for c in _s(session_id))[:120]
+    return os.path.join(base, "subagentes", (slug or "sem-sessao") + ".jsonl")
+
+
+def _testemunha_fora(session_id, agente_id, desde=None, ts=None):
+    'O que os registros FORA da pasta do caso dizem da linha que o registro do caso traz para o'
+
+
+
+
+
+
+
+
+
+
+
+    import glob
+    sid, aid = _s(session_id), _s(agente_id)
+    if not sid or not aid:
+        return None
+
+    def vale(quando):
+        return desde is None or (_epoch(quando) or -1) >= desde
+    linhas = _jsonl(_caminho_contabil(sid))
+    if any(r.get("evento") == "SubagentStart" and r.get("session_id") == sid
+           and _s(r.get("agent_id")) == aid and vale(r.get("ts")) for r in linhas):
+        return True
+    conhecida = False
+
+    if sid not in (".", "..") and os.path.basename(sid) == sid:
+        for raiz in _raizes_do_harness():
+            sessao = os.path.join(glob.escape(raiz), "*", glob.escape(sid))
+            conhecida = conhecida or bool(glob.glob(sessao + ".jsonl") or glob.glob(sessao))
+            if aid in (".", "..") or os.path.basename(aid) != aid:
+                continue
+
+            for arq in glob.glob(os.path.join(sessao, "subagents", "**", glob.escape(f"agent-{aid}.jsonl")),
+                                 recursive=True):
+                if not os.path.islink(arq) and any(
+                        d.get("isSidechain") is True and d.get("agentId") == aid and d.get("sessionId") == sid
+                        and vale(d.get("timestamp")) for d in _jsonl(arq)):
+                    return True
+    horas = [h for h in (_epoch(r.get("ts")) for r in linhas) if h is not None]
+    if conhecida or (horas and (ts is None or ts >= min(horas))):
+        return False
+    return None
 
 
 def _raiz_da_turma(ids_votantes, session_id, override):
@@ -296,6 +428,112 @@ def _raiz_da_turma(ids_votantes, session_id, override):
 NOME_LEDGER = "PROVENIENCIA.jsonl"
 
 
+def _real(caminho):
+    return os.path.normcase(os.path.realpath(os.path.abspath(caminho)))
+
+
+def _dentro(caminho, pasta):
+    """`caminho` é a própria `pasta` ou está abaixo dela (caminhos reais, atalho resolvido)."""
+    try:
+        c, p = _real(caminho), _real(pasta)
+        return c == p or os.path.commonpath([c, p]) == p
+    except (OSError, ValueError):
+        return False
+
+
+NOME_CASO_ID = "CASO_ID.json"
+_NIVEIS_ATE_A_RAIZ = 4
+
+
+def _raiz_acima(pasta):
+    'A raiz do caso ACIMA de `pasta` (a peça numa subpasta dele): a primeira pasta-mãe, até quatro'
+
+
+
+    try:
+        d = os.path.abspath(pasta)
+        if os.path.isfile(os.path.join(d, NOME_CASO_ID)):
+            return None
+        for _ in range(_NIVEIS_ATE_A_RAIZ):
+            acima = os.path.dirname(d)
+            if acima == d:
+                return None
+            d = acima
+            if os.path.isfile(os.path.join(d, NOME_CASO_ID)):
+                return d
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _pastas_do_caso(state_path, session_id=None):
+    'A pasta do status, a raiz registrada do caso acima dela (`_raiz_acima`) e a pasta do caso'
+
+    pastas = [os.path.dirname(os.path.abspath(state_path))]
+    raiz, _origem = pasta_do_caso(_id(session_id) or None)
+    for outra in (_raiz_acima(pastas[0]), raiz):
+        if outra and all(_real(outra) != _real(p) for p in pastas):
+            pastas.append(outra)
+    return pastas
+
+
+def ledger_fora_do_caso(ledger, state_path, session_id=None):
+    'Motivo (`proveniencia_fora_do_caso`) quando o registro INDICADO por quem chama (`--proveniencia`'
+
+
+
+
+
+    try:
+        pasta = os.path.dirname(_real(ledger))
+        mora = not os.path.islink(ledger) and any(
+            _real(c) == pasta for c in _pastas_do_caso(state_path, session_id))
+    except (OSError, ValueError):
+        mora = False
+    if mora:
+        return None
+    return (f"proveniencia_fora_do_caso: o registro de trabalho indicado ({ledger}) não está na pasta do "
+            f"caso (a do CONSELHO_STATUS.json, a raiz registrada do caso acima dela ou a pasta "
+            f"registrada para esta sessão), ou é um atalho. O registro que prova os votos é o que o "
+            f"plugin grava na pasta do caso desta sessão; o de outra pasta não é conferido. Com a peça "
+            f"numa subpasta do caso, registre a raiz dele: "
+            f"{_codigo('caso_raiz.py registrar --raiz <pasta do caso> --session-id <id da sessão>')}. {_FRASE_MARCADOR}")
+
+
+def transcritos_no_caso(transcritos, state_path, session_id=None):
+    'Motivo (`transcritos_dentro_do_caso`) quando a pasta de transcripts INDICADA fica dentro da'
+
+
+    if not _s(transcritos):
+        return None
+    if not any(_dentro(transcritos, c) for c in _pastas_do_caso(state_path, session_id)):
+        return None
+    return (f"transcritos_dentro_do_caso: a pasta de transcripts indicada ({transcritos}) fica dentro da "
+            f"pasta do caso, onde o harness não grava transcript. Indique a pasta em que o harness "
+            f"gravou os transcripts dos subagentes desta sessão, ou não indique nenhuma.")
+
+
+def transcritos_fora_do_harness(transcritos):
+    'Motivo (`transcritos_fora_do_harness`) quando a pasta de transcripts INDICADA (`--transcritos`'
+
+
+
+
+    if not _s(transcritos) or _pasta_do_harness(transcritos):
+        return None
+    return (f"transcritos_fora_do_harness: a pasta de transcripts indicada ({transcritos}) não é a pasta "
+            f"`subagents` de uma sessão em `~/.claude/projects` (ou em `projects` da pasta de "
+            f"configuração do Claude Code), onde o harness grava o transcript de cada subagente. "
+            f"Transcript de outra pasta não prova voto. Indique a pasta do harness, ou não indique "
+            f"nenhuma: sem ela, o gate procura a da sessão do CONSELHO_STATUS.json.")
+
+
+def transcritos_recusados(transcritos, state_path, session_id=None):
+    """Os motivos por que a pasta de transcripts indicada não se usa (dentro do caso, ou fora do harness)."""
+    return [m for m in (transcritos_no_caso(transcritos, state_path, session_id),
+                        transcritos_fora_do_harness(transcritos)) if m]
+
+
 def _ledgers(st, state_path):
     'Os registros do harness que o `conselho_sessao.py` consulta: o de DSR_PROV_LEDGER; sem ele,'
 
@@ -304,25 +542,40 @@ def _ledgers(st, state_path):
 
     env = os.environ.get("DSR_PROV_LEDGER")
     if _s(env):
-        return [env.strip()]
+
+        fora = ledger_fora_do_caso(env.strip(), state_path, _d(st).get("session_id"))
+        return [] if fora else [env.strip()]
     ls = [os.path.join(os.path.dirname(os.path.abspath(state_path)), NOME_LEDGER)]
     raiz, _origem = pasta_do_caso(_s(_d(st).get("session_id")) or None)
     c = os.path.join(raiz, NOME_LEDGER) if raiz else ""
     return ls + ([c] if c and os.path.abspath(c) != os.path.abspath(ls[0]) else [])
 
 
-def provado(st, state_path, agente_id):
-    'O id tem proveniência real (registro do harness ou transcript), pela mesma conferência da'
-
-
-
-
+def _provas(st, state_path, agente_id):
+    'O (motivos, rotas) de `_verificar_proveniencia` para o id em cada um dos registros de `_ledgers`;'
 
     if not isinstance(st, dict) or not _s(agente_id):
-        return False
+        return []
     transc = os.environ.get("DSR_TRANSCRIPTS_DIR") or None
-    return any(not _verificar_proveniencia(led, [_s(agente_id)], st.get("session_id"), transc)[0]
-               for led in _ledgers(st, state_path))
+    if transcritos_recusados(transc, state_path, st.get("session_id")):
+        transc = None
+    return [_verificar_proveniencia(led, [_s(agente_id)], st.get("session_id"), transc, _aberta_em(st))
+            for led in _ledgers(st, state_path)]
+
+
+def provado(st, state_path, agente_id):
+    'O id tem proveniência (registro do harness ou transcript) que esta máquina não desmente. Quem'
+
+
+
+
+
+    return any(_s(agente_id) in rotas for _m, rotas in _provas(st, state_path, agente_id))
+
+
+def confirmado(st, state_path, agente_id):
+    """O id passa na conferência da entrega: com proveniência, e confirmada fora da pasta do caso."""
+    return any(not m for m, _rotas in _provas(st, state_path, agente_id))
 
 
 def conferivel(st, state_path):
@@ -330,7 +583,7 @@ def conferivel(st, state_path):
 
 
 
-    if not isinstance(st, dict):
+    if not isinstance(st, dict) or not _id(st.get("session_id")):
         return False
     if any(os.path.isfile(led) for led in _ledgers(st, state_path)):
         return True
@@ -338,9 +591,12 @@ def conferivel(st, state_path):
         return False
     try:
         import glob
-        raiz = _vm._raiz_transcripts(_s(st.get("session_id")) or "",
-                                     os.environ.get("DSR_TRANSCRIPTS_DIR") or None)
-        return bool(raiz) and bool(glob.glob(os.path.join(raiz, "agent-*.jsonl")))
+        transc = os.environ.get("DSR_TRANSCRIPTS_DIR") or None
+        if transcritos_recusados(transc, state_path, st.get("session_id")):
+            transc = None
+        raiz = _vm._raiz_transcripts(_s(st.get("session_id")) or "", transc)
+        return (bool(raiz) and bool(_pasta_do_harness(raiz))
+                and bool(glob.glob(os.path.join(glob.escape(raiz), "agent-*.jsonl"))))
     except Exception:
         return False
 
@@ -402,6 +658,16 @@ def reabre(st):
     return len({_d(v).get("voto") for v in [*cad, st.get("relator")]}) > 1
 
 
+def _aberta_em(st):
+    'Instante (epoch) em que o ciclo em curso foi aberto: o `em` da 1ª linha da ata, a do `abrir`'
+
+
+    if not estado_novo(st):
+        return None
+    t = _epoch(_eventos(st)[0].get("em"))
+    return t if t is not None else float("inf")
+
+
 def _reaberta_em(st):
     """Instante (epoch) da última linha `tipo: reabertura`, ou None."""
     em = [e.get("em") for e in _eventos(st) if e.get("tipo") == "reabertura"]
@@ -418,17 +684,17 @@ def _ativo(st, ledgers, agente_id, t0, transcritos=None):
         return False
     for led in ledgers or []:
         for r in _jsonl(led):
-            if (_s(r.get("agent_id")) == aid and (not sid or r.get("session_id") == sid)
-                    and (_epoch(r.get("ts")) or -1) >= t0):
+            if (_s(r.get("agent_id")) == aid and sid and r.get("session_id") == sid
+                    and r.get("evento") == "SubagentStart" and (_epoch(r.get("ts")) or -1) >= t0
+                    and _testemunha_fora(sid, aid, t0, _epoch(r.get("ts"))) is True):
                 return True
     if _vm is None:
         return False
     try:
         raiz = (_vm.raiz_por_ids([aid], sid, transcritos)
                 or _vm._raiz_transcripts(sid or "", transcritos))
-        return bool(raiz) and any(
-            d.get("type") == "assistant" and (_epoch(d.get("timestamp")) or -1) >= t0
-            for d in _jsonl(os.path.join(raiz, f"agent-{aid}.jsonl")))
+        return bool(raiz) and any((_epoch(d.get("timestamp")) or -1) >= t0
+                                  for d in _falas_do_transcript(raiz, aid))
     except Exception:
         return False
 
@@ -436,8 +702,10 @@ def _ativo(st, ledgers, agente_id, t0, transcritos=None):
 def ativo(st, state_path, assento):
     'Para o `conselho_sessao.py`, na revisão do voto: o agente gravado no assento trabalhou'
 
-    return _ativo(st, _ledgers(st, state_path), _d(assento).get("agente_id"), _reaberta_em(st),
-                  os.environ.get("DSR_TRANSCRIPTS_DIR") or None)
+    transc = os.environ.get("DSR_TRANSCRIPTS_DIR") or None
+    if transcritos_recusados(transc, state_path, _d(st).get("session_id")):
+        transc = None
+    return _ativo(st, _ledgers(st, state_path), _d(assento).get("agente_id"), _reaberta_em(st), transc)
 
 
 def _com_frase_nos_motivos(f):
@@ -513,11 +781,28 @@ def aviso_proveniencia(st, state_path, agente_id):
 
     if not isinstance(st, dict) or st.get("risco") != "alto" or not _s(agente_id):
         return []
-    if provado(st, state_path, agente_id):
+    if confirmado(st, state_path, agente_id):
         return []
-    return [f"o agente_id '{_s(agente_id)}' não tem proveniência no registro do harness nem transcript de "
+    return [f"o agente_id '{_s(agente_id)}' não tem proveniência confirmada no registro do harness nem transcript de "
             f"subagente desta sessão: o voto dele será recusado na entrega. Use o id que o harness deu "
             f"ao subagente que ocupa o assento."]
+
+
+def aviso_sessao(st):
+    'Aviso na ABERTURA quando a sessão nasce sem `session_id` e a entrega vai conferir a'
+
+
+
+    st = _d(st)
+    if _id(st.get("session_id")):
+        return []
+    light = st.get("variante") == "light" and _d(st.get("isolamento")).get("modo") == "subagentes"
+    if st.get("risco") != "alto" and not light:
+        return []
+    return ["sessao_sem_session_id: a sessão foi aberta sem --session-id, e sem ela o registro de "
+            "trabalho dos subagentes não se atribui a esta sessão: a entrega será barrada. Antes do "
+            "primeiro assento, remova este CONSELHO_STATUS.json e abra de novo com --session-id e o "
+            "id da sessão do harness."]
 
 
 
@@ -594,10 +879,74 @@ def peca_julgada(st, state_path, peca_state=None, conferir=True):
         f"e o linter só roda sobre a peça real. " + remedio))
 
 
+def peca_state_declarado(st, state_path, indicado=None):
+    'O PECA_STATE que a sessão usa fora da pasta do status: o `indicado` (o `--peca-state` do'
+
+
+
+
+
+
+    ps = _s(indicado) or _s(_d(_d(st).get("lint")).get("peca_state"))
+    if not ps:
+        return None
+    if any(_dentro(ps, c) for c in _pastas_do_caso(state_path, _d(st).get("session_id"))):
+        _recusa_peca_alheia(st, state_path, ps)
+        return ps
+    raise PecaRecusada("lint_de_outra_peca", (
+        f"o PECA_STATE indicado ({os.path.abspath(ps)}) fica fora da pasta do caso desta sessão (a do "
+        f"CONSELHO_STATUS.json, a raiz registrada do caso acima dela ou a pasta registrada para a "
+        f"sessão): o registro de outra pasta é de outra peça, e o lint de um arquivo não libera "
+        f"outro. Use o PECA_STATE desta peça. Com a peça numa subpasta do caso, registre a raiz dele: "
+        f"{_codigo('caso_raiz.py registrar --raiz <pasta do caso> --session-id <id da sessão>')}. {_FRASE_MARCADOR}"))
+
+
+def _pecas_da_pasta(st, state_path):
+    'As peças que a PRÓPRIA pasta do status aponta, como [(arquivo, sha256)]: a do PECA_STATE.json'
+
+    pasta, achadas = os.path.dirname(os.path.abspath(state_path)), []
+    try:
+        if os.path.isfile(os.path.join(pasta, "PECA_STATE.json")):
+            alvo, sha = peca_julgada(st, state_path, None, conferir=False)[:2]
+            achadas.append((alvo, sha))
+    except Exception:
+        pass
+    peca = _s(_d(st).get("peca"))
+    alvo = peca if os.path.isabs(peca) else os.path.join(pasta, peca)
+    try:
+        if peca.lower().endswith(".docx") and os.path.isfile(alvo) and _dentro(alvo, pasta):
+            achadas.append((alvo, _sha256(alvo)))
+    except Exception:
+        pass
+    return achadas
+
+
+def _recusa_peca_alheia(st, state_path, ps):
+    'PecaRecusada (`lint_de_outra_peca`) quando o PECA_STATE declarado, mesmo dentro do caso, aponta'
+
+
+
+
+    proprias = _pecas_da_pasta(st, state_path)
+    if not proprias:
+        return
+    try:
+        alvo, sha = peca_julgada(st, state_path, ps, conferir=False)[:2]
+    except Exception:
+        return
+    for meu, meu_sha in proprias:
+        if meu_sha != sha:
+            raise PecaRecusada("lint_de_outra_peca", (
+                f"o PECA_STATE indicado ({os.path.abspath(ps)}) aponta {alvo}, e a pasta desta sessão já "
+                f"aponta a peça dela ({meu}), de conteúdo diferente. A sessão julga a peça da pasta dela, "
+                f"e o lint de um arquivo não libera outro. Rode o lint sem `--peca-state`, ou abra a "
+                f"sessão da outra peça num CONSELHO_STATUS.json ao lado dela."))
+
+
 def hash_julgado(st, state_path):
     """sha256 da peça que o assento julga no instante do voto, ou None se ela não se localiza."""
     try:
-        return peca_julgada(st, state_path, _d(st.get("lint")).get("peca_state"), conferir=False)[1]
+        return peca_julgada(st, state_path, peca_state_declarado(st, state_path), conferir=False)[1]
     except Exception:
         return None
 
@@ -611,12 +960,66 @@ def _lint_peca():
     return None
 
 
+_TETO_VIZINHO = 5 * 1024 * 1024
+
+
+def _instantaneo(docx, sha, privado):
+    'Cópia privada da peça para o linter, ou None se os bytes lidos agora já não são os de `sha`.'
+
+
+
+
+
+
+    import hashlib
+    with open(docx, "rb") as fh:
+        dados = fh.read()
+    if hashlib.sha256(dados).hexdigest() != sha:
+        return None
+    copia = os.path.join(privado, os.path.basename(docx))
+    with open(copia, "wb") as fh:
+        fh.write(dados)
+    origem = os.path.dirname(os.path.abspath(docx))
+    try:
+        nomes = sorted(os.listdir(origem))
+    except OSError:
+        nomes = []
+    for nome in nomes:
+        de = os.path.join(origem, nome)
+        try:
+            if (nome.lower().endswith(".json") and os.path.isfile(de) and not os.path.islink(de)
+                    and os.path.getsize(de) <= _TETO_VIZINHO):
+                with open(de, "rb") as fh, open(os.path.join(privado, nome), "wb") as out:
+                    out.write(fh.read())
+        except OSError:
+            continue
+    return copia
+
+
+def _sem_pasta_privada(valor, privado, origem):
+    'O texto (ou a estrutura) do linter com a pasta da cópia trocada pela pasta da peça: o que se'
+
+    if isinstance(valor, str):
+        for de in (privado, privado.replace("\\", "/")):
+            valor = valor.replace(de, origem)
+        return valor
+    if isinstance(valor, list):
+        return [_sem_pasta_privada(v, privado, origem) for v in valor]
+    if isinstance(valor, dict):
+        return {k: _sem_pasta_privada(v, privado, origem) for k, v in valor.items()}
+    return valor
+
+
 def lint_real(st, state_path, args):
     "{'lint': bloco} com o resultado REEXECUTADO, ou {'codigo', 'recusa'}. O que vier declarado"
 
-    import subprocess
+
+    import shutil, tempfile
     try:
-        docx, sha, origem, pst, pasta = peca_julgada(st, state_path, getattr(args, "peca_state", None))
+        indicado = _s(getattr(args, "peca_state", None))
+        if indicado:
+            peca_state_declarado(st, state_path, indicado)
+        docx, sha, origem, pst, pasta = peca_julgada(st, state_path, indicado or None)
     except PecaRecusada as e:
         return {"codigo": e.codigo, "recusa": str(e)}
     linter = _lint_peca()
@@ -624,7 +1027,27 @@ def lint_real(st, state_path, args):
         return {"codigo": "lint_nao_reexecutado", "recusa": (
             "o lint_peca.py não está ao alcance (ao lado do conselho_gate.py ou na skill "
             "dissero-visual-law), e o lint do Conselho é o resultado da reexecução, não o relatado.")}
-    cmd = [sys.executable, linter, docx]
+    try:
+        privado = tempfile.mkdtemp(prefix="dsr_lint_")
+    except OSError as e:
+        return {"codigo": "lint_nao_reexecutado", "recusa": f"não foi possível preparar a cópia da peça para o linter ({e})."}
+    try:
+        return _lint_da_copia(st, args, linter, docx, sha, origem, pst, pasta, privado)
+    finally:
+        shutil.rmtree(privado, ignore_errors=True)
+
+
+def _lint_da_copia(st, args, linter, docx, sha, origem, pst, pasta, privado):
+    import subprocess
+    try:
+        copia = _instantaneo(docx, sha, privado)
+    except OSError as e:
+        return {"codigo": "lint_nao_reexecutado", "recusa": f"a peça {docx} não pôde ser copiada para o linter ({e})."}
+    if copia is None:
+        return {"codigo": "peca_mudou_durante_o_lint", "recusa": (
+            f"a peça {docx} mudou enquanto o lint era preparado: os bytes lidos agora não são os da "
+            f"versão localizada. Feche o arquivo, confira a versão com o advogado e rode o `lint` de novo.")}
+    cmd = [sys.executable, linter, copia]
     jnt = os.path.join(pasta, "JUNTADA_TRACKER.json")
     for flag, nome in (("--precedentes", "achados.json"), ("--juntada", "JUNTADA_TRACKER.json"),
                        ("--conferencia", "CONFERENCIA.json")):
@@ -645,10 +1068,11 @@ def lint_real(st, state_path, args):
 
 
 
-    import tempfile
-    fd, rel_path = tempfile.mkstemp(prefix="dsr_lint_", suffix=".json")
-    os.close(fd)
-    os.remove(rel_path)
+
+
+
+    os.mkdir(os.path.join(privado, "_relatorio"))
+    rel_path = os.path.join(privado, "_relatorio", "lint.json")
     cmd += ["--json", rel_path]
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=60)
@@ -656,16 +1080,14 @@ def lint_real(st, state_path, args):
         return {"codigo": "lint_nao_reexecutado", "recusa": f"o linter não rodou sobre {docx} ({e})."}
     relatorio = None
     try:
-        if os.path.isfile(rel_path):
+        if os.path.isfile(rel_path) and not os.path.islink(rel_path):
             with open(rel_path, encoding="utf-8") as fh:
                 relatorio = json.load(fh)
     except Exception:
         relatorio = None
-    finally:
-        try:
-            os.remove(rel_path)
-        except OSError:
-            pass
+    aqui = os.path.dirname(os.path.abspath(docx))
+    saida = _sem_pasta_privada(r.stdout or "", privado, aqui)
+    relatorio = _sem_pasta_privada(relatorio, privado, aqui)
     resultado = "APROVADO" if r.returncode == 0 else "REPROVADO"
     dres, dec = getattr(args, "resultado", None), getattr(args, "exit_code", None)
     if (dres is not None and dres != resultado) or (dec is not None and dec != r.returncode):
@@ -674,10 +1096,10 @@ def lint_real(st, state_path, args):
             f"{docx} (resultado={resultado}, exit={r.returncode}). Vale a reexecução: rode `lint` "
             f"sem --resultado e --exit-code.")}
     bloco = {"resultado": resultado, "exit_code": r.returncode,
-             "saida": (r.stdout or "")[-2000:], "reexecutado": True, "docx": docx,
+             "saida": saida[-2000:], "reexecutado": True, "docx": docx,
              "docx_sha256": sha, "origem": origem,
 
-             "natureza": natureza_do_lint(r.stdout or "", r.returncode, relatorio)}
+             "natureza": natureza_do_lint(saida, r.returncode, relatorio)}
     if _s(getattr(args, "peca_state", None)):
         bloco["peca_state"] = os.path.abspath(args.peca_state)
     return {"lint": bloco}
@@ -918,31 +1340,91 @@ def versoes_divergentes(st):
     return motivos
 
 
-def _verificar_proveniencia(ledger_path, ids_votantes, session_id, transcritos=None):
+def _verificar_proveniencia(ledger_path, ids_votantes, session_id, transcritos=None, desde=None):
     'Cada agente_id de voto DEVE ter proveniência REAL do harness (fail-closed).'
 
 
 
-    lido = _carregar_ledger(ledger_path, session_id)
+
+
+
+
+
+
+
+    antigos, horas, desmentidos = set(), {}, []
+    lido = _carregar_ledger(ledger_path, session_id, desde, antigos, horas)
     reais = lido or set()
     sem_ledger = "" if lido is not None else " (ledger PROVENIENCIA.jsonl ausente/ilegível)"
     raiz_turma = _raiz_da_turma(ids_votantes, session_id, transcritos)
     rotas, faltando = {}, []
     for i in ids_votantes:
-        if i in reais:
+        fora = _testemunha_fora(session_id, i, desde, horas.get(i)) if i in reais else False
+        if fora:
             rotas[i] = "ledger"
-        elif _prova_por_transcript(session_id, i, raiz_turma or transcritos):
+        elif _prova_por_transcript(session_id, i, raiz_turma or transcritos, desde):
             rotas[i] = "transcript"
+        elif fora is None:
+            rotas[i] = "ledger_sem_confirmacao"
+        elif i in reais:
+            desmentidos.append(i)
         else:
             faltando.append(i)
-    if faltando:
-        return ([f"agente_id sem proveniência real{sem_ledger} — não consta no ledger do harness "
-                 f"nem tem transcript de subagente legível: {sorted(set(faltando))}. Identidade "
-                 f"auto-declarada não é aceita sob --proveniencia"], rotas)
-    return ([], rotas)
+    motivos = []
+    if desmentidos:
+        motivos.append(
+            f"proveniencia_desmentida: {sorted(set(desmentidos))} consta(m) no registro da pasta do caso, mas "
+            f"esta máquina conhece a sessão do Conselho e não tem, fora da pasta do caso, sinal de que "
+            f"esse(s) agente(s) trabalhou(aram) nela depois da abertura: nem na contabilidade da sessão, nem "
+            f"nos transcripts do harness. O registro da pasta do caso, sozinho, pode ter sido escrito à mão. "
+            f"Submeta a peça de novo à turma (`conselho_sessao.py novo-ciclo`) e registre nos assentos os "
+            f"ids dos subagentes que deliberarem.")
+    sem_conf = sorted(i for i, rota in rotas.items() if rota == "ledger_sem_confirmacao")
+    if sem_conf:
+        motivos.append(
+            f"proveniencia_sem_confirmacao: {sem_conf} consta(m) só no registro da pasta do caso, e nada nesta "
+            f"máquina, fora dela, confirma o trabalho desse(s) agente(s) na sessão '{_s(session_id)}': nem a "
+            f"contabilidade da sessão, nem os transcripts do harness. É o que acontece quando a turma deliberou "
+            f"em outro computador ou numa sessão remota que já se encerrou, e também quando o registro foi escrito à "
+            f"mão: daqui não se distingue. Peça a entrega onde a turma deliberou ou submeta a peça de novo à "
+            f"turma (`conselho_sessao.py novo-ciclo`) nesta sessão.")
+    velhos = sorted(set(faltando) & antigos)
+    if velhos:
+        motivos.append(
+            f"proveniencia_anterior_a_abertura: {velhos} consta(m) no registro do harness só com "
+            f"trabalho anterior à abertura deste ciclo do Conselho. O registro atravessa sessões e "
+            f"ciclos, e o agente que rodou antes de a turma ser aberta não votou nela: o voto é do "
+            f"subagente despachado depois da abertura. Submeta a peça de novo à turma (`conselho_sessao.py "
+            f"novo-ciclo`) e registre nos assentos os ids dos subagentes que deliberarem.")
+    resto = sorted(set(faltando) - antigos)
+    if resto:
+        motivos.append(f"agente_id sem proveniência real{sem_ledger} — não consta no ledger do harness "
+                       f"nem tem transcript de subagente legível: {resto}. Identidade "
+                       f"auto-declarada não é aceita sob --proveniencia")
+    return (motivos, rotas)
 
 
-def _correcoes(st, ledger_path, session_id, transcritos, estado):
+def sessao_da_proveniencia(st, session_id_cli, estado):
+    '(session_id do status, motivos). A proveniência é conferida contra UMA sessão, a que o'
+
+
+
+    sid, cli = _id(_d(st).get("session_id")), _id(session_id_cli)
+    if not sid:
+        return "", [
+            f"sessao_sem_session_id: o CONSELHO_STATUS.json não registra a sessão (`session_id`), e sem "
+            f"ela o registro de trabalho dos subagentes não se atribui a esta turma: a proveniência "
+            f"dos votos não é conferida. Submeta a peça de novo à turma com a sessão identificada: "
+            f"{_codigo('conselho_sessao.py novo-ciclo --state ' + _citar_partes(estado) + ' --session-id <id da sessão>')}. {_FRASE_MARCADOR}"]
+    if cli and cli != sid:
+        return sid, [
+            f"sessao_divergente: o CONSELHO_STATUS.json é da sessão '{sid}', e o --session-id "
+            f"informado é '{cli}'. O acórdão de uma sessão não libera a peça de outra: confira o "
+            f"arquivo do status e o id da sessão em curso."]
+    return sid, []
+
+
+def _correcoes(st, ledger_path, session_id, transcritos, estado, desde=None):
     'A correção de id (`conselho_sessao.py`, linha `tipo: correcao_de_agente` da ata) é só de id'
 
 
@@ -963,7 +1445,8 @@ def _correcoes(st, ledger_path, session_id, transcritos, estado):
     m = []
     for a, o in sorted(orig.items()):
         n = atual.get(a, "")
-        if o and o != n and not _verificar_proveniencia(ledger_path, [o], session_id, transcritos)[0]:
+
+        if o and o != n and o in _verificar_proveniencia(ledger_path, [o], session_id, transcritos, desde)[1]:
             m.append(f"correcao_de_agente: o assento {a} votou como '{o}', que tem proveniência "
                      f"real, e o id gravado passou a '{n}'. A correção é só de id gravado errado; "
                      f"trocar o id troca quem votou. Submeta a peça de novo à turma com "
@@ -1325,7 +1808,7 @@ def _bloqueios_da_situacao(st, estado):
         return []
     pasta_status = os.path.dirname(os.path.abspath(estado))
     try:
-        pasta = peca_julgada(st, estado, _d(st.get("lint")).get("peca_state"), conferir=False)[4]
+        pasta = peca_julgada(st, estado, peca_state_declarado(st, estado), conferir=False)[4]
     except Exception:
         pasta = pasta_status
     achados = os.path.join(pasta, "achados.json")
@@ -1348,13 +1831,59 @@ def _bloqueios_da_situacao(st, estado):
     return [{"tipo": "situacao", "ref": "", "linha": m} for m in msgs]
 
 
+def _vinculo_do_lint(st, estado):
+    'Motivos quando o lint gravado não está LIGADO à peça que a sessão julga. O gate recebe'
+
+
+
+
+    lint = _d(st.get("lint"))
+    docx, sha = _s(lint.get("docx")), _s(lint.get("docx_sha256"))
+    relinte = (f"Rode {_codigo('conselho_sessao.py lint --state ' + _citar_partes(estado or 'CONSELHO_STATUS.json'))}, "
+               f"que reexecuta o linter sobre a peça julgada e grava a versão conferida; com a sessão já "
+               f"proclamada, submeta a versão atual à turma (`conselho_sessao.py novo-ciclo`).")
+    if lint.get("reexecutado") is not True or not docx or not sha:
+        return [f"lint_sem_versao: o lint gravado não diz que foi reexecutado nem sobre que versão da "
+                f"peça (faltam `reexecutado`, `docx` ou `docx_sha256`): resultado declarado não libera a "
+                f"entrega. " + relinte]
+    if not os.path.isfile(docx):
+        return [f"peca_nao_localizada: a peça que o linter conferiu ({docx}) não existe mais, e a "
+                f"entrega é da peça conferida. " + relinte]
+    if not estado:
+        return []
+    try:
+        alvo = peca_julgada(st, estado, peca_state_declarado(st, estado))[0]
+    except PecaRecusada as e:
+        return [f"{e.codigo}: {e}"]
+    try:
+        mesma = os.path.samefile(alvo, docx)
+    except OSError:
+        mesma = False
+    if not mesma:
+        return [f"lint_de_outra_peca: o linter conferiu {docx}, e a peça que esta sessão julga é "
+                f"{alvo}. O lint de um arquivo não libera outro. " + relinte]
+    return []
+
+
 def _bloqueios_de_entrega(st, lint_ok, pend, estado=None):
     '(bloqueios de TEXTO ou de versão, itens de REGISTRO pendentes) da peça que a turma aprovou.'
 
     lint = _d(st.get("lint"))
-    bloq = versoes_divergentes(st)
     texto_ok, registro = separar_pendencias(lint, lint_ok, pend)
     registro = registro + _bloqueios_da_situacao(st, estado)
+    bloq = _vinculo_do_lint(st, estado) + versoes_divergentes(st)
+
+
+
+    if not bloq:
+        docx = _s(lint.get("docx"))
+        try:
+            agora = _sha256(docx)
+        except OSError:
+            agora = ""
+        if agora != _s(lint.get("docx_sha256")):
+            bloq.append(f"peca_mudou_depois_do_lint: {docx} mudou ou deixou de abrir durante esta "
+                        f"conferência. Rode o `lint` de novo e submeta a versão atual à turma (`novo-ciclo`).")
     if not texto_ok:
         nat = _natureza(lint)
         if nat is None:
@@ -1433,19 +1962,27 @@ def julgar_light(st, args, lint_ok, pend):
     motivos += cobertura
     rota = ""
     if modo == "subagentes" and revisor:
-        sid = st.get("session_id") if isinstance(st.get("session_id"), str) else None
+        sid, msid = sessao_da_proveniencia(st, args.session_id, estado)
+        sid = sid or None
         transc = args.transcritos or os.environ.get("DSR_TRANSCRIPTS_DIR") or None
         try:
             leds = [no_caso(args.proveniencia, sid or args.session_id)] if args.proveniencia else _ledgers(st, estado)
         except CaminhoRecusado as e:
             leds, rota = [], ""
             motivos.append(f"revisor_sem_proveniencia: proveniência não conferida: {e}")
-        provas = [_verificar_proveniencia(led, [revisor], sid, transc) for led in leds]
+        fora = msid + [m for m in ([ledger_fora_do_caso(led, estado, sid) for led in leds]
+                                   if args.proveniencia else []) + transcritos_recusados(transc, estado, sid) if m]
+        if fora:
+            motivos += ["revisor_sem_proveniencia: " + m for m in fora]
+            leds = []
+        provas = [_verificar_proveniencia(led, [revisor], sid, transc, _aberta_em(st)) for led in leds]
         boa = [r for m_, r in provas if not m_]
         if leds and not boa:
             motivos.append(f"revisor_sem_proveniencia: o revisor '{revisor}' não consta no registro do harness "
                            f"nem tem transcript de subagente desta sessão; com subagente, a Revisão Light exige a "
                            f"proveniência do revisor em qualquer risco")
+            motivos += ["revisor_sem_proveniencia: " + m for m in dict.fromkeys(
+                m for m_, _r in provas for m in m_ if m.startswith(("proveniencia_desmentida", "proveniencia_sem_confirmacao")))]
         rota = (boa[0].get(revisor) if boa else "") or ""
     fase = st.get("fase")
     if fase not in ("aprovado", "devolvido"):
@@ -1482,16 +2019,16 @@ def julgar_light(st, args, lint_ok, pend):
     via = {"ledger": "registro do harness", "transcript": "transcript do harness"}.get(rota, "")
     acordao = (f"{LIGHT_RESSALVA} Peça «{st['peca']}» APROVADA na Revisão Light: os quatro mandatos (Mérito, "
                f"Coerência, Escrita, Conformidade) e a síntese do relator sem devolução, com o checklist de "
-               f"{n_itens} itens conferido. LINT APROVADO (exit 0, "
-               f"{'reexecutado sobre a peça julgada' if _d(st.get('lint')).get('reexecutado') is True else 'registrado sem reexecução'}); "
+               f"{n_itens} itens conferido. LINT APROVADO (exit 0, reexecutado sobre a peça julgada); "
                f"sem pendência de jurisprudência. "
                + (f"Revisor subagente distinto do autor (proveniência pelo {via}). " if via else "")
                + (LIGHT_SERIAL + " " if modo == "serial" else "")
                + f"Escolha do advogado: «{_s(reg.get('palavras'))[:160]}» ({_escolha.nota_conferencia(reg)}). "
                + (LIGHT_OFERTA + " " if risco == "alto" else "")
                + "Minuta liberada para revisão final do advogado responsável.")
-    print(json.dumps({"ok": True, "liberado": True, "resultado": "aprovado_light", "placar": placar,
-                      "motivos": [], "acordao": acordao}, ensure_ascii=False))
+    saida = {"ok": True, "liberado": True, "resultado": "aprovado_light", "placar": placar,
+             "motivos": [], "acordao": acordao, "docx_sha256": _s(_d(st.get("lint")).get("docx_sha256"))}
+    print(json.dumps(saida, ensure_ascii=False))
     return 0
 
 
@@ -1574,7 +2111,8 @@ def main():
                    "pendência de jurisprudência. ATENÇÃO: dispensa sob risco baixo AUTODECLARADO — "
                    f"confirme a classificação ('{_s(st.get('conselho_dispensado_justificativa'))[:80]}'). Minuta para revisão do advogado.")
         print(json.dumps({"ok": True, "liberado": True, "resultado": "liberado_optin",
-                          "placar": "n/a (opt-in)", "motivos": [], "acordao": acordao}, ensure_ascii=False))
+                          "placar": "n/a (opt-in)", "motivos": [], "acordao": acordao,
+                          "docx_sha256": _s(lint.get("docx_sha256"))}, ensure_ascii=False))
         return 0
 
 
@@ -1629,17 +2167,25 @@ def main():
 
     rotas_prov = {}
     if args.proveniencia:
-        _sid = st.get("session_id") if isinstance(st.get("session_id"), str) else None
+        _sid, _msid = sessao_da_proveniencia(st, args.session_id, os.path.abspath(args.status))
+        motivos += _msid
         try:
             ledger = no_caso(args.proveniencia, _sid or args.session_id)
         except CaminhoRecusado as e:
             motivos.append(f"proveniência não conferida: {e}")
         else:
-            _m, rotas_prov = _verificar_proveniencia(ledger, ids + ids_extra, _sid,
-                                                     args.transcritos)
-            motivos += _m + _correcoes(st, ledger, _sid, args.transcritos,
-                                       os.path.abspath(args.status))
-            motivos += _ata_confere(st, ledger, args.transcritos, os.path.abspath(args.status))
+            _fora = ([m for m in (ledger_fora_do_caso(ledger, args.status, _sid),) if m]
+                     + transcritos_recusados(args.transcritos, args.status, _sid))
+            motivos += _fora
+            if not _msid and not _fora:
+                _desde = _aberta_em(st)
+                _m, rotas_prov = _verificar_proveniencia(ledger, ids + ids_extra, _sid,
+                                                         args.transcritos, _desde)
+                motivos += _m + _correcoes(st, ledger, _sid, args.transcritos,
+                                           os.path.abspath(args.status), _desde)
+                motivos += _ata_confere(st, ledger, args.transcritos, os.path.abspath(args.status))
+            else:
+                motivos += _ata_confere(st, estado=os.path.abspath(args.status))
 
 
 
@@ -1691,15 +2237,16 @@ def main():
     via = ""
     if por_transcript:
         via = (f"Proveniência por TRANSCRIPT do harness (ledger ausente nesta superfície) em "
-               f"{len(por_transcript)} assento(s): {por_transcript}. ")
+               f"{len(por_transcript)} assento(s): {por_transcript}"
+               + (", lido de pasta indicada por quem chamou" if _s(args.transcritos) else "") + ". ")
     acordao = (f"ACÓRDÃO DE ENTREGA — peça «{st['peca']}» APROVADA por maioria: {placar}{venc}. "
-               f"LINT APROVADO (exit 0, "
-               f"{'reexecutado sobre a peça julgada' if lint.get('reexecutado') is True else 'registrado sem reexecução'}); "
+               f"LINT APROVADO (exit 0, reexecutado sobre a peça julgada); "
                f"sem pendência de jurisprudência. "
                f"{'Ampliação do art. 942 registrada. ' if ids_extra else ''}{via}"
                f"Minuta liberada para revisão final do advogado responsável.")
-    print(json.dumps({"ok": True, "liberado": True, "resultado": "aprovado", "placar": placar,
-                      "motivos": [], "acordao": acordao}, ensure_ascii=False))
+    saida = {"ok": True, "liberado": True, "resultado": "aprovado", "placar": placar,
+             "motivos": [], "acordao": acordao, "docx_sha256": _s(lint.get("docx_sha256"))}
+    print(json.dumps(saida, ensure_ascii=False))
     return 0
 
 

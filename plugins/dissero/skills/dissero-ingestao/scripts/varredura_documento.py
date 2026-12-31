@@ -66,6 +66,8 @@ import json
 import os
 import re
 import sys
+import threading
+import time
 import unicodedata
 import zipfile
 import zlib
@@ -153,8 +155,24 @@ class _LimiteDescompressao(Exception):
 
 _INVISIVEIS_PDF = frozenset((0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF, 0x2061, 0x2062, 0x2063, 0x2064,
                              0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069))
-_RE_BFCHAR = re.compile(rb"beginbfchar(.*?)endbfchar", re.S)
-_RE_BFRANGE = re.compile(rb"beginbfrange(.*?)endbfrange", re.S)
+
+
+
+
+def _blocos_entre(rx, dados):
+    blocos, inicio = [], None
+    for m_b in rx.finditer(dados):
+        if m_b.group(1) is not None:
+            if inicio is None:
+                inicio = m_b.end()
+        elif inicio is not None:
+            blocos.append(dados[inicio:m_b.start()])
+            inicio = None
+    return blocos
+
+
+_RE_BFCHAR_PAR = re.compile(rb"(beginbfchar)|endbfchar")
+_RE_BFRANGE_PAR = re.compile(rb"(beginbfrange)|endbfrange")
 _RE_HEX = re.compile(rb"<([0-9A-Fa-f\s]*)>")
 _RE_LINHA_RANGE = re.compile(rb"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(\[[^\]]*\]|<[0-9A-Fa-f\s]*>)")
 
@@ -172,12 +190,12 @@ def _cmap_devolve_invisivel(dec):
     try:
         if b"beginbfchar" not in dec and b"beginbfrange" not in dec:
             return False
-        for bloco in _RE_BFCHAR.findall(dec):
+        for bloco in _blocos_entre(_RE_BFCHAR_PAR, dec):
             pares = _RE_HEX.findall(bloco)
             for destino in pares[1::2]:
                 if any(u in _INVISIVEIS_PDF for u in _unidades_utf16(destino)):
                     return True
-        for bloco in _RE_BFRANGE.findall(dec):
+        for bloco in _blocos_entre(_RE_BFRANGE_PAR, dec):
             for ini, fim, dst in _RE_LINHA_RANGE.findall(bloco):
                 if dst.startswith(b"["):
                     if any(u in _INVISIVEIS_PDF for d in _RE_HEX.findall(dst) for u in _unidades_utf16(d)):
@@ -575,8 +593,11 @@ def _texto_do_run(run_xml):
 
 
 
+
+
+
+
 _RE_PARTE_TIMBRADO = re.compile(r"^word/((header|footer)\d+)\.xml$")
-_RE_RPR = re.compile(r"<w:rPr>(.*?)</w:rPr>", re.S)
 _RE_ID_REL = re.compile(r'\s(?:r:id|r:embed|r:link)="[^"]*"')
 _RE_ESPACO = re.compile(r"\s+")
 
@@ -606,9 +627,235 @@ def _ler_parte_docx(z, nome, limite=_LIMITE_PARTE_DOCX):
     return raw
 
 
+
+
+
+
+
+
+
+_NS_W = ("http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+         "http://purl.oclc.org/ooxml/wordprocessingml/main")
+_PREFIXOS_FIXOS = {
+    _NS_W[0]: "w", _NS_W[1]: "w",
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships": "r",
+    "http://purl.oclc.org/ooxml/officeDocument/relationships": "r",
+    "urn:schemas-microsoft-com:vml": "v",
+    "urn:schemas-microsoft-com:office:office": "o",
+    "urn:schemas-microsoft-com:office:word": "w10",
+    "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing": "wp",
+    "http://schemas.openxmlformats.org/drawingml/2006/main": "a",
+    "http://schemas.openxmlformats.org/drawingml/2006/picture": "pic",
+    "http://schemas.openxmlformats.org/markup-compatibility/2006": "mc",
+    "http://schemas.microsoft.com/office/word/2010/wordml": "w14",
+    "http://www.w3.org/XML/1998/namespace": "xml",
+}
+_PREFIXOS_DE_COSTUME = frozenset(_PREFIXOS_FIXOS.values())
+_RE_DECL_XML = re.compile(r"^\s*<\?xml[^>]*\?>")
+_RE_DECL_NAO_UTF8 = re.compile(rb"^\s*<\?xml[^>]*encoding\s*=\s*[\"'](?!utf-?8[\"'])", re.I)
+
+
+def _parte_fora_do_costume(bruto):
+    'A parte não está em UTF-8, ou liga um namespace conhecido a outro prefixo (ou um prefixo de costume a'
+
+    cabeca = bruto[:256]
+    if cabeca[:2] in (b"\xff\xfe", b"\xfe\xff") or b"\x00" in cabeca or _RE_DECL_NAO_UTF8.match(cabeca):
+        return True
+    if b"xmlns" not in bruto:
+        return False
+    import xml.parsers.expat as _expat
+    fora = []
+
+    def _declara(prefixo, uri):
+        de_costume = _PREFIXOS_FIXOS.get(uri)
+        if de_costume is not None:
+            if prefixo != de_costume:
+                fora.append(1)
+        elif prefixo in _PREFIXOS_DE_COSTUME:
+            fora.append(1)
+    try:
+        an = _expat.ParserCreate(namespace_separator=" ")
+        an.StartNamespaceDeclHandler = _declara
+        an.Parse(bruto, True)
+    except Exception:
+        return bool(fora)
+    return bool(fora)
+
+
+def _xml_de_costume(bruto):
+    'O XML da parte reescrito com os prefixos de costume, declarados na raiz: quem relê o texto com um analisador'
+
+
+    import xml.etree.ElementTree as _ET
+    texto = None
+    if bruto[:2] in (b"\xff\xfe", b"\xfe\xff") or b"\x00" in bruto[:256]:
+        texto = bruto.decode("utf-16")
+        if re.search(r"<!(?:DOCTYPE|ENTITY)", texto, re.I):
+            raise ValueError("DOCTYPE/ENTITY")
+        texto = _RE_DECL_XML.sub("", texto.lstrip("\ufeff"))
+    raiz = _ET.fromstring(texto if texto is not None else bruto)
+    outros = {}
+
+    def _nome(q):
+        if not isinstance(q, str) or q[:1] != "{":
+            return q
+        uri, local = q[1:].split("}", 1)
+        prefixo = _PREFIXOS_FIXOS.get(uri)
+        if prefixo is None:
+            prefixo = outros.setdefault(uri, "n%d" % len(outros))
+        return prefixo + ":" + local
+    saida, pilha = [], [(raiz, False)]
+    while pilha:
+        el, fechando = pilha.pop()
+        if not isinstance(el.tag, str):
+            if el.tail:
+                saida.append(html.escape(el.tail, quote=False))
+            continue
+        nome = _nome(el.tag)
+        if fechando:
+            saida.append("</%s>" % nome)
+            if el.tail:
+                saida.append(html.escape(el.tail, quote=False))
+            continue
+        atributos = "".join(' %s="%s"' % (_nome(k), html.escape(v, quote=True)) for k, v in el.attrib.items())
+        filhos = list(el)
+        if not filhos and not el.text:
+            saida.append("<%s%s/>" % (nome, atributos))
+            if el.tail:
+                saida.append(html.escape(el.tail, quote=False))
+            continue
+        saida.append("<%s%s>" % (nome, atributos))
+        if el.text:
+            saida.append(html.escape(el.text, quote=False))
+        pilha.append((el, True))
+        pilha.extend((f, False) for f in reversed(filhos))
+    declarados = {p: u for u, p in reversed(_PREFIXOS_FIXOS.items()) if p != "xml"}
+    declarados.update((p, u) for u, p in outros.items())
+    abre = len("<" + _nome(raiz.tag))
+    saida[0] = (saida[0][:abre] + "".join(' xmlns:%s="%s"' % (p, html.escape(u, quote=True))
+                                          for p, u in declarados.items()) + saida[0][abre:])
+    return "".join(saida)
+
+
+def _texto_da_parte(bruto):
+    """O XML da parte como texto para as regras: o de sempre, ou o reescrito quando a parte foge do costume."""
+    if _parte_fora_do_costume(bruto):
+        try:
+            return _xml_de_costume(bruto)
+        except Exception:
+            pass
+    return bruto.decode("utf-8", "replace")
+
+
+
+
+
+
+
+_TIPOS_DE_PARTE = {"header": "header", "footer": "footer", "footnotes": "footnotes", "endnotes": "endnotes",
+                   "comments": "comments"}
+
+
+def _alvo_da_relacao(alvo, base, nomes_ci):
+    'Os nomes do zip a que o alvo de uma relação leva, como o leitor resolve: relativo à pasta da parte, sem'
+
+    from urllib.parse import unquote
+    alvo = unquote(alvo.split("#")[0].split("?")[0]).replace("\\", "/")
+    partes = []
+    for pedaco in (alvo.lstrip("/") if alvo.startswith("/") else base + alvo).split("/"):
+        if pedaco == "..":
+            if partes:
+                partes.pop()
+        elif pedaco not in ("", "."):
+            partes.append(pedaco)
+    return nomes_ci.get("/".join(partes).lower(), [])
+
+
+def _nomes_sem_caixa(nomes):
+    mapa = {}
+    for n in nomes:
+        mapa.setdefault(n.lower(), []).append(n)
+    return mapa
+
+
+def _relacoes_da_parte(z, nome, nomes_ci, teto=None):
+    'As relações da parte `nome`: lista de dicionários (Id, Type, Target, TargetMode), lidas por analisador de'
+
+
+    vistas = z.__dict__.setdefault("_dsr_relacoes", {})
+    if nome not in vistas:
+        if teto is not None and _tamanho_das_relacoes(z, nome, nomes_ci) > teto:
+            return None
+        vistas[nome] = _ler_relacoes(z, nome, nomes_ci)
+    return vistas[nome]
+
+
+def _arquivos_de_relacoes(nome, nomes_ci):
+    pasta, _, arquivo = nome.rpartition("/")
+    return nomes_ci.get(((pasta + "/") if pasta else "").lower() + "_rels/" + arquivo.lower() + ".rels", [])
+
+
+def _tamanho_das_relacoes(z, nome, nomes_ci):
+    return sum(z.getinfo(n).file_size for n in _arquivos_de_relacoes(nome, nomes_ci))
+
+
+def _ler_relacoes(z, nome, nomes_ci):
+    saida = []
+    for rels in _arquivos_de_relacoes(nome, nomes_ci):
+        try:
+            import xml.etree.ElementTree as _ET
+            raiz = _ET.fromstring(_ler_parte_docx(z, rels))
+        except Exception:
+            return None
+        for el in raiz.iter():
+            if isinstance(el.tag, str) and el.tag.rsplit("}", 1)[-1] == "Relationship":
+                saida.append({k.rsplit("}", 1)[-1]: v for k, v in el.attrib.items()})
+    return saida
+
+
+def _parte_principal(z, nomes, nomes_ci):
+    """O nome da parte principal: a que `_rels/.rels` aponta como documento; sem isso, `word/document.xml`."""
+    for rel in _relacoes_da_parte(z, "", nomes_ci) or []:
+        if rel.get("Type", "").rstrip("/").endswith("/officeDocument") and rel.get("TargetMode", "").lower() != "external":
+            achados = _alvo_da_relacao(rel.get("Target", ""), "", nomes_ci)
+            if achados:
+                return achados[0]
+    return "word/document.xml"
+
+
+def _partes_relacionadas(z, nomes, principal=None):
+    '`{nome da parte: espécie}` dos cabeçalhos, rodapés, notas e comentários: os de nome de costume e os que as'
+
+    nomes_ci = _nomes_sem_caixa(nomes)
+    principal = principal or _parte_principal(z, nomes, nomes_ci)
+    saida = {}
+    for n in nomes:
+        m = _PARTES_EXTRA.match(n)
+        if m:
+            saida[n] = m.group(1).rstrip("0123456789")
+    base = principal.rpartition("/")[0]
+    for rel in _relacoes_da_parte(z, principal, nomes_ci) or []:
+        especie = _TIPOS_DE_PARTE.get(rel.get("Type", "").rstrip("/").rsplit("/", 1)[-1])
+        if especie and rel.get("TargetMode", "").lower() != "external":
+            for n in _alvo_da_relacao(rel.get("Target", ""), (base + "/") if base else "", nomes_ci):
+                saida.setdefault(n, especie)
+    return saida
+
+
 def _prop_personalizada(xml, nome):
     m = re.search(r'name="' + re.escape(nome) + r'"[^>]*>\s*<[^>]*>([^<]*)<', xml)
     return m.group(1).strip() if m else ""
+
+
+def _valores_das_props(bruto, nomes):
+    'Por nome, todos os valores DISTINTOS da propriedade, na ordem. O construtor grava cada uma uma vez só; dois'
+
+    import xml.etree.ElementTree as _ET
+    achados = {n: {} for n in nomes}
+    for el in _ET.fromstring(bruto).iter():
+        if el.get("name") in achados:
+            achados[el.get("name")]["".join(el.itertext()).strip()] = True
+    return [list(achados[n]) for n in nomes]
 
 
 def ler_carimbo_timbrado(z):
@@ -729,10 +976,970 @@ def _runs_do_timbrado(xml):
         texto = _texto_do_run(corpo)
         if not texto.strip():
             continue
-        rpr = _RE_RPR.search(corpo)
-        forma = _RE_ID_REL.sub("", rpr.group(1)) if rpr else ""
+
+
+        abre = corpo.find("<w:rPr>")
+        fecha = corpo.find("</w:rPr>", abre) if abre >= 0 else -1
+        forma = _RE_ID_REL.sub("", corpo[abre + len("<w:rPr>"):fecha]) if fecha >= 0 else ""
         saida.append((_RE_ESPACO.sub(" ", texto), _RE_ESPACO.sub(" ", forma).strip()))
     return saida
+
+
+
+
+
+
+
+
+
+
+
+RID_BRASAO_DO_CONSTRUTOR = "rIdDsrBrasao"
+_RE_EXT_IMAGEM = re.compile(r"\.(?:png|jpe?g|gif|bmp|tiff?|emf|wmf|svg|wdp|ico|jfif)$", re.I)
+_RE_IMAGEM_AVULSA = re.compile(r"(?:assinatura|brasao)\.(?:png|jpe?g)")
+_LIMITE_IMAGEM_TIMBRADO = 32 * 1024 * 1024
+
+
+def _atributo_xml(tag, nome):
+    m = re.search(r'\s' + nome + r'\s*=\s*(?:"([^"]*)"|\'([^\']*)\')', tag)
+    return html.unescape(m.group(1) if m.group(1) is not None else m.group(2)) if m else ""
+
+
+def _imagens_permitidas(hashes, dir_pacote):
+    'Os sha256 das imagens que uma peça deste pacote pode trazer no cabeçalho e no rodapé: as do manifesto do'
+
+    def _do_manifesto(h):
+        return {str(sha) for nome, sha in h.items()
+                if str(nome).startswith("media/") or _RE_IMAGEM_AVULSA.fullmatch(str(nome))}
+    permitidas = _do_manifesto(hashes)
+    principal = dir_pacote_timbrado(ID_PRINCIPAL)
+    try:
+        if principal and os.path.normcase(os.path.abspath(principal)) != os.path.normcase(os.path.abspath(dir_pacote)):
+            with open(os.path.join(principal, "mapping.json"), encoding="utf-8") as fh:
+                h = (json.load(fh) or {}).get("hashes")
+            if isinstance(h, dict):
+                permitidas |= {str(sha) for nome, sha in h.items() if _RE_IMAGEM_AVULSA.fullmatch(str(nome))}
+    except (OSError, ValueError, TypeError):
+        pass
+    return permitidas
+
+
+
+
+
+
+
+
+
+
+
+_GRAFICOS = frozenset(("w:drawing", "w:pict", "w:object", "w:sym", "w:contentPart", "w14:contentPart", "w16se:symEx"))
+
+
+_RE_MARCACAO = re.compile(r"<!--.*?(?:-->|\Z)|<!\[CDATA\[.*?(?:\]\]>|\Z)|<\?.*?(?:\?>|\Z)"
+                          r"|<(/?)(" + "|".join(sorted(map(re.escape, _GRAFICOS))) + r")(?![\w:.-])"
+                          r"((?:[^<>\"']|\"[^<\"]*\"|'[^<']*')*)>", re.S)
+_RE_ATRIB_REL = re.compile(r'\s((?:r|o):(?:id|embed|link|pict|href|relid|dm|lo|qs|cs))\s*=\s*["\']([^"\']*)["\']')
+_RE_ATRIB_NUMERACAO = re.compile(r'\s(?:id|o:spid|w14:anchorId|w14:editId|xmlns(?::[\w.-]+)?)\s*=\s*"[^"]*"')
+_RE_BRASAO_DO_CONSTRUTOR = re.compile(
+    r'<w:pict><v:shape stroked="f" filled="f" style="position:absolute;margin-left:0;'
+    r'margin-top:0;width:\d{1,4}\.\dpt;height:\d{1,4}\.\dpt;z-index:-251657216;mso-position-horizontal:center;'
+    r'mso-position-horizontal-relative:margin;mso-position-vertical:center;mso-position-vertical-relative:margin" '
+    r'o:allowincell="f"><v:imagedata r:id="(sha256:[0-9a-f]{64})" o:title="brasao" gain="19661f" blacklevel="22938f"/>'
+    r'</v:shape></w:pict>')
+
+_RE_BRASAO_NA_CAIXA = re.compile(r"<w:r><w:rPr><w:noProof/></w:rPr>" + _RE_BRASAO_DO_CONSTRUTOR.pattern + r"</w:r>")
+_SEM_ALVO = "sem-alvo"
+
+
+def _sha_dos_bytes(ler, limite=_LIMITE_IMAGEM_TIMBRADO):
+    try:
+        bruto = ler(limite + 1)
+    except Exception:
+        return "ilegivel"
+    return "acima-do-teto" if len(bruto) > limite else "sha256:" + hashlib.sha256(bruto).hexdigest()
+
+
+def _sha_da_parte(z, caminho):
+    """O sha256 da parte do zip, calculado uma vez por arquivo aberto: mil referências à mesma imagem são uma leitura."""
+    vistos = z.__dict__.setdefault("_dsr_sha_por_parte", {})
+    if caminho not in vistos:
+        with z.open(caminho) as fh:
+            vistos[caminho] = _sha_dos_bytes(fh.read)
+    return vistos[caminho]
+
+
+def _spans_graficos(xml):
+    'O XML de cada elemento gráfico MAIS EXTERNO, até o fechamento dele: a caixa de texto com um logo dentro é um'
+
+    saida, inicio, fundo = [], 0, 0
+    if not any(g in xml for g in _GRAFICOS):
+        return saida
+    for m in _RE_MARCACAO.finditer(xml):
+        if m.group(2) is None:
+            continue
+        if m.group(1):
+            fundo -= 1
+            if fundo == 0:
+                saida.append(xml[inicio:m.end()])
+            elif fundo < 0:
+                raise ValueError("elemento gráfico fechado sem abrir")
+            continue
+        if fundo == 0:
+            inicio = m.start()
+        if not m.group(3).endswith("/"):
+            fundo += 1
+        elif fundo == 0:
+            saida.append(m.group(0))
+    if fundo:
+        raise ValueError("elemento gráfico sem fechamento")
+    return saida
+
+
+def _desenhos_da_parte(xml, resolver, spans=None):
+    'A lista dos desenhos da parte, cada um como texto comparável: o XML do elemento, sem os identificadores'
+
+    saida = []
+    for span in _spans_graficos(xml) if spans is None else spans:
+        t = _RE_ATRIB_NUMERACAO.sub("", span)
+        t = _RE_ATRIB_REL.sub(lambda a: ' %s="%s"' % (a.group(1), resolver(a.group(2))), t)
+        saida.append(_RE_ESPACO.sub(" ", t))
+    return saida
+
+
+def _externa(rel):
+    return str(rel.get("TargetMode", "")).lower() == "external"
+
+
+def _sem_arquivo(rel):
+    """O que se compara da relação que não leva a um arquivo: o endereço, quando é externa ou é link."""
+    if _externa(rel):
+        return "externo:" + str(rel.get("Target", ""))
+    if str(rel.get("Type", "")).rstrip("/").endswith("/hyperlink"):
+        return "interno:" + str(rel.get("Target", ""))
+    return _SEM_ALVO
+
+
+def _resolvedor_da_peca(z, nomes_ci, nome, relacoes):
+    """`(resolver, usados)`: do identificador de relação da parte `nome` para o sha256 do alvo dentro do zip."""
+    base = nome.rpartition("/")[0]
+    por_id = {}
+    for rel in relacoes or []:
+        por_id.setdefault(rel.get("Id", ""), []).append(rel)
+
+    def resolver(rid):
+        rels = por_id.get(rid)
+        if not rels or len(rels) != 1:
+            return _SEM_ALVO
+        rel = rels[0]
+        if _externa(rel):
+            return _sem_arquivo(rel)
+        alvos = _alvo_da_relacao(rel.get("Target", ""), (base + "/") if base else "", nomes_ci)
+        if len(alvos) != 1:
+            return _sem_arquivo(rel)
+        return _sha_da_parte(z, alvos[0])
+    return resolver
+
+
+def _resolvedor_do_pacote(dir_pacote, nome_parte):
+    """O mesmo, para a parte `nome_parte` do pacote instalado (as relações em `_rels/`, os alvos na pasta)."""
+    por_id = {}
+    try:
+        import xml.etree.ElementTree as _ET
+        with open(os.path.join(dir_pacote, "_rels", nome_parte + ".rels"), "rb") as fh:
+            bruto = fh.read(_LIMITE_PARTE_DOCX + 1)
+        if len(bruto) <= _LIMITE_PARTE_DOCX and not _RX_XML_PROIBIDO.search(bruto):
+            for el in _ET.fromstring(bruto).iter():
+                if isinstance(el.tag, str) and el.tag.rsplit("}", 1)[-1] == "Relationship":
+                    por_id[el.attrib.get("Id", "")] = el.attrib
+    except Exception:
+        pass
+    raiz = os.path.realpath(dir_pacote)
+
+    def resolver(rid):
+        rel = por_id.get(rid)
+        if rel is None:
+            return _SEM_ALVO
+        if _externa(rel):
+            return _sem_arquivo(rel)
+        alvo = os.path.realpath(os.path.join(raiz, *str(rel.get("Target", "")).replace("\\", "/").split("/")))
+        if os.path.commonpath([raiz, alvo]) != raiz or not os.path.isfile(alvo):
+            return _sem_arquivo(rel)
+        with open(alvo, "rb") as fh:
+            return _sha_dos_bytes(fh.read)
+    return resolver
+
+
+def _contidos(peca, referencia):
+    """Todo desenho da peça está na referência (com a multiplicidade)?"""
+    resto = list(referencia)
+    for d in peca:
+        if d not in resto:
+            return False
+        resto.remove(d)
+    return True
+
+
+def _grafico_fora_do_pacote(z, nomes, nome, xml, especie, permitidas, referencias, brasoes=()):
+    'O motivo (texto curto) pelo qual a parte gráfica do cabeçalho ou rodapé não é a do pacote, ou None.'
+
+
+    nomes_ci = _nomes_sem_caixa(nomes)
+    relacoes = _relacoes_da_parte(z, nome, nomes_ci, _TETO_PARTE_TIMBRADO)
+    if relacoes is None:
+        return "as relações da parte não puderam ser lidas"
+    base = nome.rpartition("/")[0]
+    spans = _spans_graficos(xml)
+    usados = set(a.group(2) for span in spans for a in _RE_ATRIB_REL.finditer(span))
+    for rel in relacoes:
+        tipo, alvo = rel.get("Type", ""), rel.get("Target", "")
+        eh_imagem = tipo.rstrip("/").endswith("/image") or bool(_RE_EXT_IMAGEM.search(alvo.split("?")[0]))
+        if rel.get("TargetMode", "").lower() == "external":
+            if eh_imagem or not tipo.rstrip("/").endswith("/hyperlink"):
+                return "imagem ou objeto vinculado a endereço externo"
+            continue
+        if tipo.rstrip("/").endswith("/hyperlink"):
+            continue
+        for caminho in _alvo_da_relacao(alvo, (base + "/") if base else "", nomes_ci):
+
+
+            if not (eh_imagem or caminho.lower().startswith(("word/media/", "word/embeddings/"))
+                    or rel.get("Id", "") in usados):
+                continue
+            sha = _sha_da_parte(z, caminho)
+            if not sha.startswith("sha256:"):
+                return "imagem que não pôde ser lida (" + caminho.rsplit("/", 1)[-1][:40] + ")"
+            if sha[len("sha256:"):] not in permitidas:
+                return "imagem que não é do pacote (" + caminho.rsplit("/", 1)[-1][:40] + ")"
+    desenhos = _desenhos_da_parte(xml, _resolvedor_da_peca(z, nomes_ci, nome, relacoes), spans)
+    if especie == "header":
+
+        for i, d in enumerate(desenhos):
+            m = _RE_BRASAO_DO_CONSTRUTOR.fullmatch(d)
+            if m and m.group(1)[len("sha256:"):] in brasoes:
+                del desenhos[i]
+                break
+            m = _RE_BRASAO_NA_CAIXA.search(d)
+            if m and m.group(1)[len("sha256:"):] in brasoes:
+                desenhos[i] = d[:m.start()] + d[m.end():]
+                break
+    if not desenhos:
+        return None
+    if not any(_contidos(desenhos, ref) for ref in referencias):
+        return "desenho ou imagem que não é o da parte do pacote (acrescentado, trocado ou redimensionado)"
+    return None
+
+
+
+
+
+
+
+
+_NS_W_TIMBRADO = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+_NS_REL_TIMBRADO = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+_NS_COMPAT = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+_CONTEUDO_NEUTRO = frozenset(
+    ["{%s}%s" % (_NS_W_TIMBRADO, t) for t in (
+        "hdr", "ftr", "p", "r", "t", "tab", "ptab", "br", "cr", "noBreakHyphen", "softHyphen",
+        "lastRenderedPageBreak", "proofErr", "bookmarkStart", "bookmarkEnd", "permStart", "permEnd", "tbl", "tr",
+        "tc", "tblGrid", "gridCol", "hyperlink", "sdt", "sdtContent", "sdtEndPr", "smartTag", "smartTagPr",
+        "customXml", "customXmlPr", "ins", "fldChar", "fldSimple", "instrText")]
+    + ["{%s}%s" % (_NS_COMPAT, t) for t in ("AlternateContent", "Choice", "Fallback")])
+
+_CONTEUDO_JA_VISTO = frozenset(
+    ["{%s}%s" % (_NS_W_TIMBRADO, t) for t in ("rPr", "tblPr", "tblPrEx", "trPr", "tcPr", "sectPr", "drawing", "pict",
+                                              "object", "sym", "contentPart")]
+    + ["{http://schemas.microsoft.com/office/word/2010/wordml}contentPart",
+       "{http://schemas.microsoft.com/office/word/2015/wordml/symex}symEx"])
+_RAMOS = frozenset("{%s}%s" % (_NS_COMPAT, t) for t in ("Choice", "Fallback"))
+
+_NA_INSTRUCAO = frozenset("{%s}%s" % (_NS_W_TIMBRADO, t) for t in ("r", "rPr", "instrText", "fldChar", "proofErr", "bookmarkStart", "bookmarkEnd"))
+_COM_CAIXA_DE_TEXTO = frozenset("{%s}%s" % (_NS_W_TIMBRADO, t) for t in ("drawing", "pict", "object"))
+_RE_ATRIB_SEM_EFEITO = re.compile(r"(?:^|\})(?:id|spid|anchorId|editId|paraId|textId|rsid\w*)$")
+_RE_DECLARACAO_XML = re.compile(r"^\s*<\?xml[^>]*\?>")
+
+
+def _w(nome):
+    return "{%s}%s" % (_NS_W_TIMBRADO, nome)
+
+
+def _comum(el):
+    """Passa o que está sob `el` do espaço de nomes estrito do Word para o de costume. Para o Word são o mesmo."""
+    antes, depois = "{%s}" % _NS_W[1], "{%s}" % _NS_W[0]
+    for e in el.iter():
+        if isinstance(e.tag, str) and e.tag.startswith(antes):
+            e.tag = depois + e.tag[len(antes):]
+        for k in [k for k in e.attrib if k.startswith(antes)]:
+            e.attrib[depois + k[len(antes):]] = e.attrib.pop(k)
+    return el
+
+
+def _propriedade(el, *caminho):
+    'Os `w:val` da propriedade em qualquer profundidade de `el` (o Word a lê dentro de `mc:AlternateContent`), sem'
+
+
+    valores, blocos, pilha = [], 0, list(el)
+    while pilha:
+        f = pilha.pop()
+        local = next((f.tag[len(ns) + 2:] for ns in _NS_W if str(f.tag).startswith("{%s}" % ns)), "")
+        if local in ("p", "tbl", "pPrChange", "tblPrChange"):
+            continue
+        blocos += local == caminho[0]
+        if local == caminho[-1]:
+            valores.append(next((f.get("{%s}val" % ns) for ns in _NS_W if f.get("{%s}val" % ns) is not None), ""))
+        pilha.extend(f)
+    certo = blocos == 1 and el.find("/".join(_w(c) for c in caminho)) is not None
+    return tuple(valores) + (() if certo else (None,))
+
+
+class _Tabela:
+    'Uma tabela e a que a contém. Cada parágrafo guarda só a mais próxima: repetir a lista inteira em cada um'
+
+    __slots__ = ("fora", "estilos", "numerada")
+
+    def __init__(self, fora, estilos):
+        self.fora, self.estilos, self.numerada = fora, estilos, None
+
+
+_RE_PEDACO_DE_CAMPO = re.compile(r'"([^"\\]*)"|\\([A-Za-z])|([^\s"\\]+)')
+_RE_SITE_SEM_BARRA = re.compile(r"(externo:https?://[^/?#\s]+)(?=#|$)", re.I)
+
+
+def _link(endereco, ancora, dica, quadro, outros, texto):
+    'O link do mesmo jeito, com a âncora no endereço ou à parte: ao salvar, o Word troca uma forma pela outra sem'
+
+    destino = _RE_SITE_SEM_BARRA.sub(r"\1/", endereco + ("#" + ancora if ancora else ""))
+    return ("link", destino, dica, quadro, outros, texto)
+
+
+def _instrucao(texto):
+    return re.sub(r"[ \t\r\n]+", " ", texto).strip(" ")
+
+
+def _campo(instrucao, texto):
+    'O item do campo de forma simples: `("campo", instrução, passos, link)`. `link` é o `w:hyperlink` em que o Word'
+
+
+
+    limpa = _instrucao(instrucao)
+    return ("campo", limpa, (), _link_do_campo(re.sub(r"\\\*\s*(?:MERGE|CHAR)FORMAT\b", "", limpa, flags=re.I), texto))
+
+
+def _link_do_campo(limpa, texto):
+    if limpa[:9].upper() != "HYPERLINK" or _RE_PEDACO_DE_CAMPO.sub("", limpa).strip():
+        return None
+    valores, espera = {}, ""
+    for entre_aspas, chave, solto in _RE_PEDACO_DE_CAMPO.findall(limpa[9:]):
+        if chave:
+            if espera or chave.lower() not in "loth":
+                return None
+            espera = "" if chave.lower() == "h" else chave.lower()
+        elif (espera or "url") in valores:
+            return None
+        else:
+            valores[espera or "url"], espera = entre_aspas or solto, ""
+    if espera or not (valores.get("url") or valores.get("l")):
+        return None
+    return _link("externo:" + valores["url"] if valores.get("url") else "", valores.get("l", ""), valores.get("o", ""),
+                 valores.get("t", ""), (), texto)
+
+
+def _itens_contidos(peca, referencia):
+    'Todo item da peça está na parte do pacote? O link da peça também vale pelo campo `HYPERLINK` do pacote de mesmo'
+
+    resto = list(referencia)
+    for item in peca:
+        i = next((i for i, r in enumerate(resto) if r == item or (
+            item[0] == "link" and r[0] == "campo" and r[3] == item)), None)
+        if i is None:
+            return False
+        del resto[i]
+    return True
+
+
+
+
+_SEM_CONTEUDO_DENTRO = frozenset("{%s}%s" % (_NS_W_TIMBRADO, t) for t in (
+    "rPr", "pPr", "tblPr", "tblPrEx", "trPr", "tcPr", "sectPr", "tblGrid", "gridCol", "sdtPr", "sdtEndPr", "smartTagPr",
+    "customXmlPr", "t", "instrText", "fldChar", "tab", "ptab", "br", "cr", "noBreakHyphen", "softHyphen", "sym",
+    "lastRenderedPageBreak", "proofErr", "bookmarkStart", "bookmarkEnd", "permStart", "permEnd"))
+_NOMES_DE_CONTEUDO = frozenset((
+    "p", "r", "t", "tbl", "tr", "tc", "hyperlink", "fldSimple", "fldChar", "instrText", "sdt", "sdtContent", "smartTag",
+    "customXml", "drawing", "pict", "object", "sym", "contentPart", "symEx", "altChunk", "subDoc", "oMath", "oMathPara",
+    "ruby", "dir", "bdo", "br", "cr", "ptab", "noBreakHyphen", "pgNum", "dayShort", "dayLong", "monthShort", "monthLong",
+    "yearShort", "yearLong", "footnoteRef", "endnoteRef", "annotationRef", "footnoteReference", "endnoteReference",
+    "commentReference", "separator", "continuationSeparator", "sectPr", "delText", "delInstrText", "softHyphen"))
+
+
+def _esconde_conteudo(el):
+    """Há conteúdo dentro de `el`? `w:tab` em `w:tabs` é a parada de tabulação, e `w:oMath` vazio é só uma marca."""
+    for pai in el.iter():
+        for filho in pai:
+            nome = str(filho.tag).rsplit("}", 1)[-1]
+            if nome == "oMath" and filho.tag == _w("oMath") and not len(filho):
+                continue
+            if nome in _NOMES_DE_CONTEUDO or (nome == "tab" and pai.tag != _w("tabs")):
+                return True
+    return False
+
+
+def _conteudo_fora_do_lugar(raiz):
+    'Um item, com tudo o que há dentro, por elemento de formatação ou marca vazia que esconde conteúdo. `w:sectPr` não'
+
+    itens, pilha = [], [raiz]
+    while pilha:
+        el = pilha.pop()
+        if el.tag not in _SEM_CONTEUDO_DENTRO:
+            pilha.extend(el)
+        elif el.tag == _w("sectPr") or (len(el) and _esconde_conteudo(el)):
+            itens.append(("fora do lugar",) + tuple((str(e.tag), tuple(sorted(e.attrib.items())), e.text or "", e.tail or "")
+                                                    for e in el.iter()))
+    return itens
+
+
+class _Campo:
+    'Um campo aberto. `simples`: começo, instrução, separador, resultado e fim, nesta ordem, no mesmo ramo do'
+
+    __slots__ = ("ramo", "simples", "no_resultado", "instrucao", "passos", "desde")
+
+    def __init__(self, ramo, desde):
+        self.ramo, self.simples, self.no_resultado = ramo, True, False
+        self.instrucao, self.passos, self.desde = [], [], desde
+
+    def passo(self, tipo, ramo, texto=""):
+        if ramo is not self.ramo or (tipo == "instrucao" and self.no_resultado) or tipo in ("texto", "campo", "outro") or (
+                tipo == "separador" and self.no_resultado):
+            self.simples = False
+        if tipo == "separador":
+            self.no_resultado = True
+        if tipo == "instrucao":
+            self.instrucao.append(texto)
+        chave = (tipo, ramo and ramo[0])
+        if self.passos and self.passos[-1][0] == chave:
+            self.passos[-1][1].append(texto)
+        else:
+            self.passos.append((chave, [texto]))
+
+    def item(self, resultado):
+        instrucao = "".join(self.instrucao)
+        if self.simples:
+            return _campo(instrucao, resultado)
+        return ("campo", _instrucao(instrucao), tuple((c, _instrucao("".join(p))) for c, p in self.passos), None)
+
+
+def _conteudo_da_parte(xml, resolver):
+    '`(itens, texto, numeracoes, numeracoes_em_caixa, dado_em_caixa)` da parte: os elementos de conteúdo fora dos neutros, cada um com tudo o que tem'
+
+
+
+
+    import xml.etree.ElementTree as _ET
+    itens, texto, paragrafos, em_caixa, campos, dado_em_caixa = [], [], [], [], [], False
+
+    def atributos(e):
+        for k, v in sorted(e.attrib.items()):
+            if k.startswith("{" + _NS_REL_TIMBRADO + "}"):
+                yield k, resolver(v)
+            elif not _RE_ATRIB_SEM_EFEITO.search(k):
+                yield k, v
+
+    def texto_do_link(el):
+        """O texto do link, sem o dos links e campos simples dentro dele, que entram por si."""
+        partes, a_ver = [], list(reversed(el))
+        while a_ver:
+            e = a_ver.pop()
+            if e.tag in (_w("hyperlink"), _w("fldSimple")):
+                continue
+            if e.tag == _w("t"):
+                partes.append(e.text or "")
+            a_ver.extend(reversed(e))
+        return "".join("".join(partes).split())
+
+    def retrato(el):
+        return tuple((str(e.tag), tuple(atributos(e)), (e.text or "").strip(), (e.tail or "").strip() if e is not el else "")
+                     for e in el.iter())
+
+    raiz = _ET.fromstring(_RE_DECLARACAO_XML.sub("", xml.lstrip("\ufeff"), count=1))
+    itens += _conteudo_fora_do_lugar(raiz)
+    pilha = [(raiz, None, False, None)]
+    while pilha:
+        el, tabelas, caixa, ramo = pilha.pop()
+        tag = el.tag
+        if campos and not campos[-1].no_resultado and tag not in _NA_INSTRUCAO:
+            campos[-1].passo("outro", ramo, str(tag).rsplit("}", 1)[-1] + " ")
+        if tag in _COM_CAIXA_DE_TEXTO:
+
+            pilha.extend((filho, None, True, ramo) for filho in reversed(list(el if caixa else _comum(el))))
+            continue
+        if not isinstance(tag, str) or tag in _CONTEUDO_JA_VISTO:
+            continue
+        if tag in _RAMOS:
+            ramo = (tag.rsplit("}", 1)[-1] + " " + (el.get("Requires") or ""),)
+        if tag == _w("p"):
+            (em_caixa if caixa else paragrafos).append(
+                (_propriedade(el, "pPr", "pStyle"), _propriedade(el, "pPr", "numPr", "numId"), tabelas))
+        elif tag == _w("tbl"):
+            tabelas = _Tabela(tabelas, _propriedade(el, "tblPr", "tblStyle"))
+        elif tag == _w("fldChar"):
+            tipo = el.get(_w("fldCharType"))
+            if tipo == "begin":
+                if campos and not campos[-1].no_resultado:
+                    campos[-1].passo("campo", ramo)
+                campos.append(_Campo(ramo, 0))
+            elif tipo == "separate" and campos:
+                campos[-1].passo("separador", ramo)
+                campos[-1].desde = len(texto)
+            elif tipo == "end" and campos:
+                fechado = campos.pop()
+                if ramo is not fechado.ramo:
+                    fechado.passo("fim", ramo)
+
+                resultado = texto[fechado.desde:] if fechado.no_resultado and not campos else []
+                item = fechado.item("".join("".join(resultado).split()))
+                if caixa:
+                    dado_em_caixa = dado_em_caixa or not fechado.simples or _mostra_dado_do_arquivo([item])
+                else:
+                    itens.append(item)
+        elif tag == _w("instrText"):
+            if campos:
+                campos[-1].passo("instrucao", ramo, el.text or "")
+
+                for filho in el:
+                    campos[-1].passo("outro", ramo, "dentro %s [%s] " % (filho.tag, filho.tail or ""))
+            elif caixa:
+                dado_em_caixa = dado_em_caixa or _mostra_dado_do_arquivo([("campo", _instrucao(el.text or ""))])
+            else:
+                itens.append(("campo", _instrucao(el.text or ""), ("solto",) + tuple((str(f.tag), f.tail or "") for f in el), None))
+        elif caixa:
+            if tag == _w("fldSimple"):
+                dado_em_caixa = dado_em_caixa or _mostra_dado_do_arquivo([_campo(el.get(_w("instr")) or "", "")])
+            elif tag.endswith("}dataBinding"):
+                dado_em_caixa = True
+        elif tag == _w("hyperlink"):
+
+            a = dict(atributos(el))
+            a.pop(_w("history"), None)
+            itens.append(_link(a.pop("{%s}id" % _NS_REL_TIMBRADO, ""), a.pop(_w("anchor"), ""), a.pop(_w("tooltip"), ""),
+                               a.pop(_w("tgtFrame"), ""), tuple(a.items()), texto_do_link(el)))
+        elif tag == _w("pPr"):
+            continue
+        elif tag == _w("sdtPr"):
+
+            itens.extend(("vinculo", tuple(atributos(e))) for e in el.iter() if str(e.tag).endswith("}dataBinding"))
+            continue
+        elif tag == _w("t"):
+            texto.append(el.text or "")
+            if campos and (not campos[-1].no_resultado or ramo is not campos[-1].ramo):
+                campos[-1].passo("texto", ramo, el.text or "")
+        elif tag == _w("fldSimple"):
+            itens.append(_campo(el.get(_w("instr")) or "", texto_do_link(el)))
+        elif tag not in _CONTEUDO_NEUTRO:
+
+            itens.append(retrato(el))
+            _comum(el)
+            caixa = True
+            if el.tag in (_w("p"), _w("tbl")):
+                pilha.append((el, tabelas, caixa, ramo))
+                continue
+        pilha.extend((filho, tabelas, caixa, ramo) for filho in reversed(list(el)))
+    for aberto in campos:
+        aberto.passo("campo", None, "sem fim")
+        itens.append(aberto.item(""))
+    return itens, "".join("".join(texto).split()), paragrafos, em_caixa, dado_em_caixa
+
+
+_RE_URL_ABSOLUTA = re.compile(r"\s*[A-Za-z][A-Za-z0-9+.-]*:")
+_RE_CAMPO_LINK = re.compile(r"\bHYPERLINK\b\s*\"?", re.I)
+
+
+
+
+_TETO_PROPRIEDADES = 1024 * 1024
+_TETO_ESTILOS_E_LISTAS = 4 * 1024 * 1024
+_TETO_CONTEUDO_TIMBRADO = 2 * 1024 * 1024
+
+
+
+_TETO_PARTE_TIMBRADO = 512 * 1024
+_TETO_CARIMBO = 256 * 1024
+
+
+def _tem_base_de_link(z, nomes_ci):
+    'As propriedades do arquivo trazem `HyperlinkBase` (o endereço que o Word põe na frente do link relativo)?'
+
+    import xml.etree.ElementTree as _ET
+    relacoes = _relacoes_da_parte(z, "", nomes_ci)
+    if relacoes is None:
+        return True
+    partes = list(nomes_ci.get("docprops/app.xml", []))
+    for rel in relacoes:
+        if rel.get("Type", "").lower().replace("-", "").rstrip("/").endswith("/extendedproperties"):
+            partes += _alvo_da_relacao(rel.get("Target", ""), "", nomes_ci)
+    partes = list(dict.fromkeys(partes))
+    try:
+        if sum(z.getinfo(n).file_size for n in partes) > _TETO_PROPRIEDADES:
+            return True
+        return any(str(el.tag).rsplit("}", 1)[-1] == "HyperlinkBase" and "".join(el.itertext()).strip()
+                   for n in partes for el in _ET.fromstring(_ler_parte_docx(z, n)).iter())
+    except Exception:
+        return True
+
+
+def _tem_link_relativo(z, nomes_ci, nome, xml):
+    'A parte tem link (de texto, de desenho ou de campo) cujo endereço não é absoluto? Parte que não se analisa'
+
+    import xml.etree.ElementTree as _ET
+    try:
+        raiz = _ET.fromstring(_RE_DECLARACAO_XML.sub("", xml.lstrip("\ufeff"), count=1))
+    except _ET.ParseError:
+        return True
+    alvos = [rel.get("Target", "") for rel in _relacoes_da_parte(z, nome, nomes_ci, _TETO_PARTE_TIMBRADO) or []
+             if rel.get("Type", "").rstrip("/").endswith("/hyperlink")]
+    alvos += [el.get("href") for el in raiz.iter() if el.get("href")]
+    campos = ["".join(el.text or "" for el in raiz.iter(_w("instrText")))]
+    campos += [el.get(_w("instr")) or "" for el in raiz.iter(_w("fldSimple"))]
+    return any(not _RE_URL_ABSOLUTA.match(a) for a in alvos) or any(
+        not _RE_URL_ABSOLUTA.match(c, m.end()) for c in campos for m in _RE_CAMPO_LINK.finditer(c))
+
+
+
+_CAMPOS_SEM_DADO = frozenset(("PAGE", "NUMPAGES", "SECTION", "SECTIONPAGES", "DATE", "TIME", "CREATEDATE", "SAVEDATE",
+                              "PRINTDATE", "HYPERLINK"))
+
+
+def _mostra_dado_do_arquivo(itens):
+    """Há controle de conteúdo ligado a dados, ou campo que lê propriedade ou trecho do arquivo (`DOCPROPERTY`)?"""
+    return any(i[0] == "vinculo" or (i[0] == "campo" and i[1] and re.split(r"[\s\\]", i[1])[0].upper() not in _CAMPOS_SEM_DADO)
+               for i in itens)
+
+
+def _numeracao_da_peca(z, nomes):
+    '`numerado(estilos, nums_diretos, tabela)`: o parágrafo mostra marcador ou número de lista nesta peça? Resolve o'
+
+
+
+    import xml.etree.ElementTree as _ET
+    nomes_ci = _nomes_sem_caixa(nomes)
+    principal = _parte_principal(z, nomes, nomes_ci)
+    base = principal.rpartition("/")[0]
+    achadas = {"styles": [], "numbering": []}
+    for rel in _relacoes_da_parte(z, principal, nomes_ci) or []:
+        tipo = rel.get("Type", "").rstrip("/").rsplit("/", 1)[-1]
+        if tipo in achadas and rel.get("TargetMode", "").lower() != "external":
+            achadas[tipo] += _alvo_da_relacao(rel.get("Target", ""), (base + "/") if base else "", nomes_ci)
+
+    if sum(z.getinfo(n).file_size for tipo in achadas for n in dict.fromkeys(achadas[tipo])) > _TETO_ESTILOS_E_LISTAS:
+        raise _Demorou
+
+    def raizes(tipo):
+        for n in dict.fromkeys(achadas[tipo]):
+            xml = _texto_da_parte(_ler_parte_docx(z, n))
+            yield _comum(_ET.fromstring(_RE_DECLARACAO_XML.sub("", xml.lstrip("\ufeff"), count=1)))
+
+    def inteiro(num):
+        """O `numId` como o Word o lê («0977» e «+977» são 977), ou None quando não é um inteiro de 32 bits."""
+        n = int(num) if re.fullmatch(r"\s*[+-]?[0-9]{1,20}\s*", num or "") else None
+        return n if n is not None and abs(n) < 2 ** 31 else None
+
+    existentes = {inteiro(n.get(_w("numId"))) for r in raizes("numbering") for n in r.iter(_w("num"))}
+
+    def mostra(num):
+        """O `numId` leva a uma numeração da peça? O que não é inteiro, dos dois lados, conta como sim."""
+        return num not in (None, "0") and bool(existentes) and (
+            None in existentes or inteiro(num) is None or inteiro(num) in existentes)
+
+
+    def chave(nome):
+        return nome.casefold() if nome else nome
+
+    estilos, exatos, padroes, geral = {}, set(), set(), set()
+    de_tabela, tabelas_padrao = {}, set()
+    for r in raizes("styles"):
+        geral.update(n.get(_w("val")) or "" for d in r.iter(_w("pPrDefault")) for n in d.iter(_w("numId")))
+        for e in r.iter(_w("style")):
+            nome = chave(e.get(_w("styleId")))
+            exatos.add(e.get(_w("styleId")))
+            estilos.setdefault(nome, []).append(([chave(p) for p in _propriedade(e, "basedOn")],
+                                                 _propriedade(e, "pPr", "numPr", "numId")))
+            eh_padrao = e.get(_w("default")) in ("1", "true", "on")
+
+
+            if e.get(_w("type")) not in ("character", "table", "numbering") and (eh_padrao or any(
+                    (v or "").strip().casefold() == "normal" for v in _propriedade(e, "name"))):
+                padroes.add(nome)
+            if e.get(_w("type")) == "table":
+                de_tabela.setdefault(nome, set()).update(n.get(_w("val")) or "" for n in e.iter(_w("numId")))
+                if eh_padrao:
+                    tabelas_padrao.add(nome)
+
+    def partida(estilo, padrao):
+        return [chave(estilo)] + ([] if estilo is not None and estilo in exatos else sorted(padrao, key=str))
+
+
+
+    def alcancam(sementes, filhos):
+        achados, pilha = set(sementes), list(sementes)
+        while pilha:
+            for filho in filhos.get(pilha.pop(), ()):
+                if filho not in achados:
+                    achados.add(filho)
+                    pilha.append(filho)
+        return achados
+
+    geral_mostra = any(mostra(n) for n in geral)
+    com_num, com_marca, filhos, filhos_tabela = set(), set(), {}, {}
+    for nome, definicoes in estilos.items():
+        for pais, do_estilo in definicoes:
+            nums, herda_geral = {n for n in do_estilo if n is not None}, False
+            if None in do_estilo:
+                for pai in pais:
+                    if pai is None or pai not in estilos:
+                        herda_geral = True
+                    else:
+                        filhos.setdefault(pai, []).append(nome)
+            if nums or (herda_geral and geral):
+                com_num.add(nome)
+            if (herda_geral and geral_mostra) or any(mostra(n) for n in nums):
+                com_marca.add(nome)
+            if nome in de_tabela:
+                for pai in pais:
+                    filhos_tabela.setdefault(pai, []).append(nome)
+    com_num, com_marca = alcancam(com_num, filhos), alcancam(com_marca, filhos)
+    tabelas_marca = alcancam({t for t, nums in de_tabela.items() if any(mostra(n) for n in nums)}, filhos_tabela)
+    padrao_num, padrao_marca = not padroes.isdisjoint(com_num), not padroes.isdisjoint(com_marca)
+    padrao_tabela = not tabelas_padrao.isdisjoint(tabelas_marca)
+
+    def sem_exato(estilo):
+        return estilo is None or estilo not in exatos
+
+    def tabela_numerada(estilo):
+        return chave(estilo) in tabelas_marca or (
+            padrao_tabela and (sem_exato(estilo) or chave(estilo) not in de_tabela))
+
+    def alguma_tabela(tabela):
+        caminho = []
+        while tabela is not None and tabela.numerada is None:
+            caminho.append(tabela)
+            tabela = tabela.fora
+        resposta = tabela is not None and tabela.numerada
+        for t in reversed(caminho):
+            resposta = t.numerada = resposta or any(tabela_numerada(e) for e in t.estilos)
+        return resposta
+
+    def numerado(do_paragrafo, diretos, tabela=None):
+        if any(mostra(n) for n in diretos):
+            return True
+        if None not in diretos:
+            return False
+        if alguma_tabela(tabela):
+            return True
+        if any(chave(e) in com_marca or (padrao_marca and sem_exato(e)) for e in do_paragrafo):
+            return True
+        return geral_mostra and not any(chave(e) in com_num or (padrao_num and sem_exato(e)) for e in do_paragrafo)
+    return numerado
+
+
+def _conteudo_fora_do_pacote(z, nomes, nome, xml, referencias, mesmo_texto, numerado):
+    '`(motivo, falta_conferir)`. `motivo`: o que a parte tem e nenhuma das `referencias` (os `_conteudo_da_parte` das'
+
+
+    nomes_ci = _nomes_sem_caixa(nomes)
+    resolver = _resolvedor_da_peca(z, nomes_ci, nome, _relacoes_da_parte(z, nome, nomes_ci, _TETO_PARTE_TIMBRADO))
+    itens, texto, paragrafos, em_caixa, dado_em_caixa = _conteudo_da_parte(xml, resolver)
+    marcadores = sum(1 for p in paragrafos if numerado(*p))
+    if not any(_itens_contidos(itens, r[0]) for r in referencias or [([], "", [], [], False)]):
+        return "elemento de conteúdo que a parte do pacote não tem (link, campo, equação, documento embutido ou outro)", False
+
+    if (mesmo_texto or texto) and not any(texto == r[1] for r in referencias):
+        return "texto que a parte do pacote não tem", False
+    if marcadores:
+        no_pacote = max([sum(1 for _e, n, _t in r[2] if None not in n and set(n) != {"0"}) for r in referencias] or [0])
+        if marcadores > no_pacote:
+            return "marcador ou número de lista que a parte do pacote não tem", False
+
+    numerados_em_caixa = [p for p in em_caixa if numerado(*p)]
+    if any(None in nums and numerado(estilo, (None,), tabelas) for estilo, nums, tabelas in numerados_em_caixa):
+        return "marcador ou número de lista que a parte do pacote não tem", False
+    return None, ("marcador_de_lista" if marcadores or numerados_em_caixa else
+                  "dado_do_arquivo" if dado_em_caixa or _mostra_dado_do_arquivo(itens) else "")
+
+
+
+
+
+
+
+
+
+
+
+
+
+_PARENTESCO_MINIMO = 0.8
+_TETO_TEXTO_PARENTESCO = 800
+_TETO_COMPARACOES_PARENTESCO = 12
+
+
+def _manifesto_do_pacote(dir_pacote):
+    """Os hashes do manifesto do pacote, ou None quando não há pacote ou manifesto legível."""
+    try:
+        with open(os.path.join(dir_pacote, "mapping.json"), encoding="utf-8") as fh:
+            hashes = (json.load(fh) or {}).get("hashes")
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+    return hashes if isinstance(hashes, dict) and hashes else None
+
+
+def _pacotes_instalados():
+    """`[(diretório, hashes)]` dos pacotes desta máquina: o principal e os dos outros escritórios."""
+    dirs = [dir_pacote_timbrado(ID_PRINCIPAL)]
+    try:
+        raiz = os.path.join(os.path.dirname(dirs[0]), "identidades")
+        dirs += [os.path.join(raiz, n) for n in sorted(os.listdir(raiz)) if _RE_ID_ESCRITORIO.fullmatch(n)]
+    except OSError:
+        pass
+    return [(d, h) for d, h in ((d, _manifesto_do_pacote(d)) for d in dirs) if h]
+
+
+def _partes_de_timbrado(z, nomes):
+    return {n: e for n, e in _partes_relacionadas(z, nomes).items() if e in ("header", "footer")}
+
+
+def _parentesco(z, nomes, partes, hashes, dir_pacote):
+    '`"imagem"`, `"texto"` ou None: o cabeçalho ou o rodapé da peça vem deste pacote? Imagem é a de `media/` do'
+
+    import difflib
+    do_pacote = {str(sha) for n, sha in hashes.items() if str(n).startswith("media/")}
+    do_pacote -= _imagens_permitidas({n: s for n, s in hashes.items() if _RE_IMAGEM_AVULSA.fullmatch(str(n))},
+                                     dir_pacote)
+    referencias = {"header": [], "footer": []}
+    for n, sha in hashes.items():
+        m = re.fullmatch(r"(header|footer)\d+\.xml", str(n))
+        try:
+            if m:
+                with open(os.path.join(dir_pacote, str(n)), "rb") as fh:
+                    bruto = fh.read(_LIMITE_PARTE_DOCX + 1)
+                if hashlib.sha256(bruto).hexdigest() == str(sha):
+                    referencias[m.group(1)].append("".join(t for t, _f in _runs_do_timbrado(_texto_da_parte(bruto))))
+        except OSError:
+            continue
+    nomes_ci = _nomes_sem_caixa(nomes)
+    pares = set()
+    for nome, especie in partes.items():
+        base = nome.rpartition("/")[0]
+        for rel in _relacoes_da_parte(z, nome, nomes_ci, _TETO_PARTE_TIMBRADO) or []:
+            if not do_pacote or rel.get("TargetMode", "").lower() == "external":
+                continue
+            for alvo in _alvo_da_relacao(rel.get("Target", ""), (base + "/") if base else "", nomes_ci):
+                if _sha_da_parte(z, alvo)[len("sha256:"):] in do_pacote:
+                    return "imagem"
+        try:
+            texto = "".join(t for t, _f in _runs_do_timbrado(_texto_da_parte(
+                _ler_parte_docx(z, nome, _TETO_PARTE_TIMBRADO))))
+        except Exception:
+            continue
+        pares.update((texto[:_TETO_TEXTO_PARENTESCO], ref[:_TETO_TEXTO_PARENTESCO]) for ref in referencias[especie])
+    feitas = 0
+    for a, b in sorted(pares):
+        if min(len(a), len(b)) < 8:
+            continue
+        if a == b:
+            return "texto"
+        comparador = difflib.SequenceMatcher(None, a, b, False)
+        if comparador.real_quick_ratio() < _PARENTESCO_MINIMO or comparador.quick_ratio() < _PARENTESCO_MINIMO:
+            continue
+        feitas += 1
+        if feitas > _TETO_COMPARACOES_PARENTESCO or comparador.ratio() >= _PARENTESCO_MINIMO:
+            return "texto"
+    return None
+
+
+_MOTIVO_NAO_CONFERIDO = {
+    "sem_carimbo": "o arquivo não diz de onde veio o timbrado",
+    "carimbo_padrao": "o arquivo declara o timbrado padrão do plugin, que não tem pacote de referência",
+    "carimbo_contraditorio": "o arquivo traz declarações de timbrado que se contradizem",
+    "carimbo_sem_pacote_identificado": "o arquivo declara timbrado próprio e não diz de qual pacote",
+    "pacote_indisponivel": "o pacote de timbrado que o arquivo declara não está instalado, ou está sem manifesto",
+    "partes_do_pacote_alteradas": "o pacote de timbrado instalado foi alterado e não serve de referência",
+    "marcador_de_lista": "o cabeçalho ou o rodapé usa lista com marcador, e o texto do marcador não vem no pacote",
+    "base_de_link": "o arquivo define um endereço-base que muda o destino dos links do cabeçalho ou do rodapé",
+    "peca_ja_recusada": "a peça já foi recusada por outro motivo, e a conferência do timbrado não foi até o fim",
+    "dado_do_arquivo": "o timbrado mostra um dado que mora noutra parte do arquivo, e esse dado não vem no pacote",
+    "partes_repetidas": "o arquivo traz mais de uma parte com o mesmo nome",
+    "conferencia_demorou": "o arquivo é grande ou incomum demais para a conferência do timbrado terminar",
+    "conferencia_falhou": "a conferência do timbrado não pôde ser feita",
+}
+
+
+def _nao_conferido(motivo, avisar, parecido=False):
+    """Só frase fixa: o texto do documento conferido não entra, porque isto chega à conversa como aviso."""
+    texto = "TIMBRADO NÃO CONFERIDO: " + _MOTIVO_NAO_CONFERIDO[motivo]
+    if parecido:
+        texto += "; e o cabeçalho ou o rodapé se parece com o do escritório, mas não é igual ao pacote instalado"
+    return {"situacao": "nao_conferido", "motivo": motivo, "avisar": bool(avisar),
+            "descricao": texto + ". O advogado precisa conferir o cabeçalho e o rodapé (dados do escritório, "
+                                 "contatos e imagens) antes de usar a peça."}
+
+
+
+
+
+_LIMITE_CONFERENCIA = 1.5
+_ORCAMENTO_COMUM = None
+
+
+class _Demorou(BaseException):
+    """Fora de `Exception` de propósito: nenhum `except Exception` do caminho pode engolir a interrupção."""
+
+
+def orcamento_comum():
+    """Um limite só para todos os arquivos que este processo ainda vai varrer (o gate, com vários na mesma entrega)."""
+    global _ORCAMENTO_COMUM
+    _ORCAMENTO_COMUM = [_LIMITE_CONFERENCIA]
+
+
+def _com_limite(conferir):
+    """O resultado de `conferir()`, ou a situação «demorou» quando o limite acaba antes."""
+    demorou = [], _nao_conferido("conferencia_demorou", True)
+    orcamento = _ORCAMENTO_COMUM if _ORCAMENTO_COMUM is not None else [_LIMITE_CONFERENCIA]
+    if orcamento[0] <= 0:
+        return demorou
+    saida = []
+
+    def correr():
+        try:
+            try:
+                saida.append((conferir(), None))
+            except _Demorou:
+                saida.append((demorou, None))
+            except BaseException as e:
+                saida.append((None, e))
+        except _Demorou:
+            pass
+
+    linha = threading.Thread(target=correr, daemon=True)
+    cpu, relogio = time.process_time(), time.monotonic()
+    linha.start()
+    while linha.is_alive():
+        linha.join(0.05)
+        gasto = max(time.process_time() - cpu, (time.monotonic() - relogio) / 2.5)
+        if linha.is_alive() and gasto > orcamento[0]:
+            try:
+                import ctypes
+                ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(linha.ident), ctypes.py_object(_Demorou))
+                linha.join(1)
+            except Exception:
+                pass
+            orcamento[0] = 0
+            return demorou
+    orcamento[0] -= max(time.process_time() - cpu, (time.monotonic() - relogio) / 2.5)
+    if not saida:
+        return demorou
+    resultado, erro = saida[0]
+    if erro is not None:
+        raise erro
+    return resultado
 
 
 def conferir_timbrado(z, nomes, dir_pacote=None):
@@ -740,29 +1947,102 @@ def conferir_timbrado(z, nomes, dir_pacote=None):
 
 
 
+    return situacao_timbrado(z, nomes, dir_pacote)[0]
 
 
-
-    carimbo = ler_carimbo_timbrado(z)
-    if not carimbo or carimbo[0] != "proprio":
-        return []
-    sha_da_peca = carimbo[1]
-    if not sha_da_peca:
+def situacao_timbrado(z, nomes, dir_pacote=None, so_o_simples=False):
+    '`(achados, situacao)`. `situacao` é um dicionário com `situacao` (`sem_timbrado`, `conferido`, `divergente`'
 
 
-
-        return []
-
-    dir_pacote = dir_pacote or dir_pacote_timbrado(ler_escritorio_do_carimbo(z))
-    if not dir_pacote:
-        return []
     try:
-        with open(os.path.join(dir_pacote, "mapping.json"), encoding="utf-8") as fh:
-            hashes = (json.load(fh) or {}).get("hashes")
-    except (OSError, ValueError, TypeError):
-        return []
-    if not isinstance(hashes, dict) or not hashes:
-        return []
+        return _situacao_timbrado(z, nomes, dir_pacote, so_o_simples)
+    except Exception:
+        return [], _nao_conferido("conferencia_falhou", True)
+
+
+def _situacao_timbrado(z, nomes, dir_pacote=None, so_o_simples=False):
+    partes = _partes_de_timbrado(z, nomes)
+    props, grande = [[], [], []], False
+    try:
+        grande = z.getinfo(PARTE_CARIMBO).file_size > _TETO_CARIMBO
+        if not grande:
+            props = _valores_das_props(_ler_parte_docx(z, PARTE_CARIMBO), (PROP_ORIGEM, PROP_MANIFESTO, PROP_ESCRITORIO))
+    except Exception:
+        pass
+    origens, shas = [v for v in props[0] if v in ("proprio", "padrao")], [v for v in props[1] if v]
+    escritorios = props[2]
+    contraditorio = grande or max(map(len, props)) > 1
+    if not partes:
+        return [], {"situacao": "sem_timbrado", "motivo": "sem cabeçalho nem rodapé"}
+
+
+
+    declaracoes = []
+    antiga = ler_carimbo_timbrado(z)
+    if antiga and antiga[0] == "proprio" and antiga[1]:
+        declaracoes.append((ler_escritorio_do_carimbo(z), antiga[1]))
+    if shas and ("proprio" in origens if not contraditorio else origens[:1] == ["proprio"]):
+        declaracoes.append(((escritorios or [""])[0], shas[0]))
+    motivo = ""
+    for escritorio, sha in dict.fromkeys(declaracoes):
+
+        declarado = dir_pacote or dir_pacote_timbrado(escritorio or ID_PRINCIPAL)
+        hashes = _manifesto_do_pacote(declarado) if declarado else None
+        if hashes is None:
+
+
+            for d, h in ([] if dir_pacote else _pacotes_instalados()):
+                if _sha_manifesto(h) == sha:
+                    declarado, hashes = d, h
+                    break
+        if hashes is not None:
+            achados, situacao = _conferir_contra(z, nomes, partes, hashes, declarado, sha, _com_limite, so_o_simples)
+            if achados or not contraditorio:
+                return achados, situacao
+        motivo = "pacote_indisponivel"
+    if grande:
+        motivo = "conferencia_demorou"
+    elif contraditorio:
+        motivo = "carimbo_contraditorio"
+    elif motivo:
+        pass
+    elif "proprio" in origens:
+
+        motivo = "carimbo_sem_pacote_identificado"
+    else:
+        motivo = "carimbo_padrao" if origens else "sem_carimbo"
+
+    if so_o_simples:
+        return [], _nao_conferido("peca_ja_recusada", True)
+
+    def pelos_instalados():
+        pacotes = _pacotes_instalados()
+        if dir_pacote:
+            hashes = _manifesto_do_pacote(dir_pacote)
+            pacotes = [(dir_pacote, hashes)] if hashes else []
+        parente = False
+        for d, hashes in pacotes:
+            laco = _parentesco(z, nomes, partes, hashes, d)
+            if not laco:
+                continue
+            achados, situacao = _conferir_contra(z, nomes, partes, hashes, d, _sha_manifesto(hashes), lambda f: f())
+            if situacao["situacao"] == "conferido":
+                return [], situacao
+            if not achados:
+                continue
+            if laco == "imagem" and motivo in ("carimbo_padrao", "carimbo_contraditorio"):
+                return achados, situacao
+            parente = True
+        return [], _nao_conferido(motivo, parente or motivo not in ("sem_carimbo", "carimbo_padrao"), parente)
+
+    return _com_limite(pelos_instalados)
+
+
+def _conferir_contra(z, nomes, partes, hashes, dir_pacote, sha_da_peca, correr, so_o_simples=False):
+    '`(achados, situacao)` da peça contra UM pacote, já com o manifesto lido. A ordem é texto, imagem e só então o'
+
+
+
     if _sha_manifesto(hashes) != sha_da_peca:
 
 
@@ -774,8 +2054,11 @@ def conferir_timbrado(z, nomes, dir_pacote=None):
             "agora — o pacote do Dissero foi regravado depois que ela saiu, e não dá para "
             "conferir o cabeçalho e o rodapé dela contra o de hoje. Gere a peça de novo com "
             "`build_docx.py --identidade` e entregue a nova.",
-            os.path.basename(dir_pacote))]
+            os.path.basename(dir_pacote))], {"situacao": "divergente", "motivo": "timbrado_pacote_trocado"}
     esperado = {"header": [], "footer": []}
+    graficos_ref = {"header": [], "footer": []}
+    conteudo_ref = {"header": [], "footer": []}
+    maior = 0
     for nome, sha in sorted(hashes.items()):
         m = re.fullmatch(r"(header|footer)\d+\.xml", str(nome))
         if not m:
@@ -791,24 +2074,54 @@ def conferir_timbrado(z, nomes, dir_pacote=None):
 
         if hashlib.sha256(bruto).hexdigest() != str(sha):
             continue
-        esperado[m.group(1)].append(_runs_do_timbrado(bruto.decode("utf-8", "replace")))
+        maior = max(maior, len(bruto))
+        xml_ref = _texto_da_parte(bruto)
+        esperado[m.group(1)].append(_runs_do_timbrado(xml_ref))
+        resolver = _resolvedor_do_pacote(dir_pacote, str(nome))
+        for destino, ler in ((graficos_ref, _desenhos_da_parte), (conteudo_ref, _conteudo_da_parte)):
+            try:
+                lido = ler(xml_ref, resolver)
+            except Exception:
+                lido = None
+            destino[m.group(1)].append((esperado[m.group(1)][-1], lido))
     if not esperado["header"] and not esperado["footer"]:
-        return []
+        return [], _nao_conferido("partes_do_pacote_alteradas", True)
+    declaradas = {m.group(1) for m in (re.fullmatch(r"(header|footer)\d+\.xml", str(n)) for n in hashes) if m}
+    permitidas = _imagens_permitidas(hashes, dir_pacote)
+    brasoes = _imagens_permitidas({k: v for k, v in hashes.items() if _RE_IMAGEM_AVULSA.fullmatch(str(k))}, dir_pacote)
     achados = []
-    for nome in sorted(nomes):
-        m = _RE_PARTE_TIMBRADO.match(nome)
-        if not m:
-            continue
-        especie = m.group(2)
+    sem_referencia = False
+    nomes_ci = _nomes_sem_caixa(nomes)
+    a_conferir = []
+
+    teto = max(_TETO_PARTE_TIMBRADO, 4 * maior)
+    for nome in sorted(partes):
+        especie = partes[nome]
+        rotulo = nome.rsplit("/", 1)[-1].rsplit(".", 1)[0]
         try:
-            runs = _runs_do_timbrado(_ler_parte_docx(z, nome).decode("utf-8", "replace"))
+            xml_parte = _texto_da_parte(_ler_parte_docx(z, nome, teto))
+            runs = _runs_do_timbrado(xml_parte)
         except Exception:
+
+
+            achados.append(_achado(
+                "timbrado_fora_do_pacote", "alta",
+                "o cabeçalho ou o rodapé desta peça não pôde ser lido para conferir com o pacote do Dissero. Gere a "
+                "peça de novo com `build_docx.py --identidade`. " + _FRASE_MARCADOR, rotulo + ": parte ilegível"))
             continue
 
 
-        if not runs or not esperado[especie]:
+        if not runs:
+            a_conferir.append((nome, especie, rotulo, xml_parte, runs))
+            continue
+
+
+        if not esperado[especie] and especie in declaradas:
+            sem_referencia = True
+            a_conferir.append((nome, especie, rotulo, xml_parte, runs))
             continue
         if runs in esperado[especie]:
+            a_conferir.append((nome, especie, rotulo, xml_parte, runs))
             continue
         achados.append(_achado(
             "timbrado_fora_do_pacote", "alta",
@@ -818,8 +2131,76 @@ def conferir_timbrado(z, nomes, dir_pacote=None):
             "`build_docx.py --identidade`; se a recusa continuar, chame "
             "perfil_do_advogado(parte=\"identidade\") e grave com "
             "`perfil_advogado.py --gravar-identidade <zip>`. " + _FRASE_MARCADOR,
-            m.group(1) + ": " + " | ".join(t for t, _f in runs[:4])))
-    return achados
+            rotulo + ": " + " | ".join(t for t, _f in runs[:4])))
+
+
+    if achados:
+        return achados, {"situacao": "divergente", "motivo": "timbrado_fora_do_pacote"}
+    if so_o_simples:
+        return [], _nao_conferido("peca_ja_recusada", True)
+    for nome, especie, rotulo, xml_parte, runs in a_conferir:
+
+
+        mesmos = [g for r_ref, g in graficos_ref[especie] if r_ref == runs]
+        referencias = mesmos or [g for _r, g in graficos_ref[especie] if g is not None]
+        try:
+            motivo = "a parte do pacote não pôde ser lida" if None in referencias else _grafico_fora_do_pacote(z, nomes, nome, xml_parte, especie, permitidas, referencias, brasoes)
+        except Exception:
+            motivo = "a parte gráfica não pôde ser conferida"
+        if motivo:
+            achados.append(_achado(
+                "timbrado_fora_do_pacote", "alta",
+                "o cabeçalho ou o rodapé desta peça traz imagem ou desenho que o Dissero não serviu — ele foi "
+                "acrescentado, trocado ou copiado de outra peça. Cabeçalho e rodapé vêm só do pacote do servidor "
+                "ou do timbrado padrão do plugin. Gere a peça de novo com `build_docx.py --identidade`; se a "
+                "recusa continuar, chame perfil_do_advogado(parte=\"identidade\") e grave com "
+                "`perfil_advogado.py --gravar-identidade <zip>`. " + _FRASE_MARCADOR,
+                rotulo + ": " + motivo))
+            break
+    if achados:
+        return achados, {"situacao": "divergente", "motivo": "timbrado_fora_do_pacote"}
+    def resto():
+        if sum(map(len, {x for _n, _e, _r, x, _t in a_conferir})) > max(_TETO_CONTEUDO_TIMBRADO, 4 * maior):
+            raise _Demorou
+        pendencia = "partes_repetidas" if len(set(nomes)) < len(nomes) else ""
+        try:
+            numerado = _numeracao_da_peca(z, nomes)
+        except Exception:
+            numerado = None
+        com_link_relativo = False
+        for nome, especie, rotulo, xml_parte, runs in a_conferir:
+            iguais = [c for r_ref, c in conteudo_ref[especie] if r_ref == runs]
+            referencias = iguais or [c for _r, c in conteudo_ref[especie] if c is not None]
+            try:
+                motivo, falta = (("a parte do pacote não pôde ser lida", False) if None in referencias else
+                                 ("os estilos ou as listas da peça não puderam ser lidos", False) if numerado is None else
+                                 _conteudo_fora_do_pacote(z, nomes, nome, xml_parte, referencias, bool(iguais), numerado))
+            except Exception:
+                motivo, falta = "o conteúdo não pôde ser conferido", False
+            if motivo and (esperado[especie] or especie not in declaradas):
+                achados.append(_achado(
+                    "timbrado_fora_do_pacote", "alta",
+                    "o cabeçalho ou o rodapé desta peça mostra conteúdo que não é o que o Dissero serviu — ele foi "
+                    "acrescentado ou ajustado à mão. Cabeçalho e rodapé vêm só do pacote do servidor ou do timbrado "
+                    "padrão do plugin. Gere a peça de novo com `build_docx.py --identidade`; se a recusa continuar, "
+                    "chame perfil_do_advogado(parte=\"identidade\") e grave com "
+                    "`perfil_advogado.py --gravar-identidade <zip>`. " + _FRASE_MARCADOR,
+                    rotulo + ": " + motivo))
+                continue
+            pendencia = pendencia or falta
+            com_link_relativo = com_link_relativo or _tem_link_relativo(z, nomes_ci, nome, xml_parte)
+        if achados:
+            return achados, {"situacao": "divergente", "motivo": "timbrado_fora_do_pacote"}
+        if sem_referencia:
+            return [], _nao_conferido("partes_do_pacote_alteradas", True)
+        if pendencia:
+            return [], _nao_conferido(pendencia, True)
+        if com_link_relativo and _tem_base_de_link(z, nomes_ci):
+            return [], _nao_conferido("base_de_link", True)
+        return [], {"situacao": "conferido", "motivo": "texto, imagens, links e demais elementos de conteúdo iguais aos do "
+                                                       "pacote instalado; bordas e estilos não se comparam"}
+
+    return correr(resto)
 
 
 
@@ -1247,7 +2628,8 @@ def varrer_docx(dados, linguistico=False, detector=None):
                 dados = fh.read()
         z = zipfile.ZipFile(io.BytesIO(dados))
         nomes = z.namelist()
-        doc = _ler_parte_docx(z, "word/document.xml").decode("utf-8", "replace")
+        principal = _parte_principal(z, nomes, _nomes_sem_caixa(nomes))
+        doc = _texto_da_parte(_ler_parte_docx(z, principal))
     except Exception as e:
         return {"ok": False, "suspeito": None, "exit_code": 2,
                 "erro": f"não foi possível ler como .docx: {type(e).__name__}: {e}",
@@ -1256,9 +2638,10 @@ def varrer_docx(dados, linguistico=False, detector=None):
 
     def _parte(nome):
         try:
-            return _ler_parte_docx(z, nome).decode("utf-8", "replace") if nome in nomes else ""
+            return _texto_da_parte(_ler_parte_docx(z, nome)) if nome in nomes else ""
         except Exception:
             return ""
+    relacionadas = {n: e for n, e in _partes_relacionadas(z, nomes, principal).items() if n != principal}
     estilos = _Estilos(_parte("word/styles.xml"),
                        _parte(next((n for n in sorted(nomes) if re.match(r"^word/theme/theme\d*\.xml$", n)), "")),
                        _parte("word/settings.xml"))
@@ -1268,25 +2651,27 @@ def varrer_docx(dados, linguistico=False, detector=None):
 
 
 
-    for nome in sorted(n for n in nomes if _PARTES_EXTRA.match(n)):
+    for nome in sorted(relacionadas):
         try:
-            xml_parte = _ler_parte_docx(z, nome).decode("utf-8", "replace")
+            xml_parte = _texto_da_parte(_ler_parte_docx(z, nome))
         except Exception:
             continue
-        _varrer_runs(xml_parte, achados, _nome_da_parte(nome), estilos, pagina)
+        _varrer_runs(xml_parte, achados, _NOME_DA_PARTE.get(relacionadas[nome], relacionadas[nome]), estilos, pagina)
 
     if any(n.endswith("vbaProject.bin") for n in nomes):
         achados.append(_achado("macro_embutida", "alta",
                                "macro (VBA) embutida no documento", "word/vbaProject.bin"))
 
-    achados.extend(conferir_timbrado(z, nomes))
+    do_timbrado, situacao = situacao_timbrado(
+        z, nomes, so_o_simples=any(a["severidade"] == "alta" for a in achados))
+    achados.extend(do_timbrado)
 
     extra = {}
     if linguistico:
         textos = []
-        for nome in sorted(n for n in nomes if n == "word/comments.xml"):
+        for nome in sorted(n for n, e in relacionadas.items() if e == "comments"):
             try:
-                t = _texto_xml(_ler_parte_docx(z, nome).decode("utf-8", "replace"))
+                t = _texto_xml(_texto_da_parte(_ler_parte_docx(z, nome)))
             except Exception:
                 t = ""
             if t:
@@ -1299,9 +2684,10 @@ def varrer_docx(dados, linguistico=False, detector=None):
                 _invisiveis(t, achados, "propriedades do documento", "propriedades do documento")
                 textos.append(("metadados", "propriedades do documento", t))
 
-        for nome in ["word/document.xml"] + sorted(n for n in nomes if _PARTES_EXTRA.match(n)):
-            xml_parte = doc if nome == "word/document.xml" else _parte(nome)
-            onde = "corpo da peça" if nome == "word/document.xml" else _nome_da_parte(nome)
+        for nome in [principal] + sorted(relacionadas):
+            xml_parte = doc if nome == principal else _parte(nome)
+            onde = ("corpo da peça" if nome == principal
+                    else _NOME_DA_PARTE.get(relacionadas[nome], relacionadas[nome]))
             for fonte, t in (("texto alternativo", _texto_alternativo(xml_parte)),
                              ("texto excluído", _texto_excluido(xml_parte))):
                 if t:
@@ -1312,6 +2698,7 @@ def varrer_docx(dados, linguistico=False, detector=None):
             extra = _sem_detector(textos)
         else:
             extra = {"detector_linguistico": True}
+    extra["timbrado"] = situacao
     return _resultado(achados, "docx", extra)
 
 
@@ -1338,8 +2725,24 @@ _RE_STREAM = RE_STREAM
 _RE_STREAM_INICIO = re.compile(rb"(?<![A-Za-z0-9_])stream(?:\r\n|\n|\r)")
 _RE_LENGTH_DIRETO = re.compile(rb"/Length\s+(\d+)\b(?!\s+\d+\s+R)")
 _RE_LENGTH_REF = re.compile(rb"/Length\s+(\d+)\s+(\d+)\s+R\b")
-_RE_OBJ_INT = re.compile(rb"(\d+)\s+(\d+)\s+obj\s*(\d+)\s*endobj\b")
-_RE_BT_ET = re.compile(rb"BT\b(.*?)\bET\b", re.S)
+
+
+_RE_OBJ_INT = re.compile(rb"(?<![0-9])(\d{1,10})\s+(\d{1,5})\s+obj\s*(\d{1,12})\s*endobj\b")
+
+
+_RE_BT_OU_ET = re.compile(rb"(BT\b)|\bET\b")
+
+
+def _blocos_bt_et(dados):
+    return _blocos_entre(_RE_BT_OU_ET, dados)
+
+
+class _BlocosBtEt:
+    """O nome antigo continua valendo para quem o usa de fora (a sonda da ingestão chama `_RE_BT_ET.findall`)."""
+    findall = staticmethod(_blocos_bt_et)
+
+
+_RE_BT_ET = _BlocosBtEt()
 _RE_TR3 = re.compile(rb"(?:^|[\s])3\s+Tr\b")
 
 
@@ -1368,12 +2771,283 @@ def _descomprimir_com_teto(bruto, limite):
     return saida
 
 
-def decodificar_stream(bruto, limite=_MAX_STREAM):
+
+
+
+
+
+
+
+
+_FILTROS_PDF = {b"FlateDecode": "flate", b"Fl": "flate", b"ASCIIHexDecode": "hex", b"AHx": "hex",
+                b"ASCII85Decode": "a85", b"A85": "a85", b"LZWDecode": "lzw", b"LZW": "lzw",
+                b"RunLengthDecode": "rl", b"RL": "rl"}
+_FILTROS_DE_IMAGEM = frozenset((b"DCTDecode", b"DCT", b"JPXDecode", b"CCITTFaxDecode", b"CCF", b"JBIG2Decode"))
+_FILTRO_INDEFINIDO = b"?"
+_RE_BRANCO_PDF = re.compile(rb"[\x00\t\n\x0c\r ]+")
+
+
+def _ascii_hex(dados, limite):
+    fim = dados.find(b">")
+    t = _RE_BRANCO_PDF.sub(b"", dados if fim < 0 else dados[:fim])
+    if len(t) // 2 > limite:
+        raise _LimiteDescompressao("stream_excede_teto")
+    return bytes.fromhex((t + b"0" if len(t) % 2 else t).decode("ascii"))
+
+
+def _ascii_85(dados, limite):
+    t = dados.strip()
+    fim = t.find(b"~>")
+    if fim >= 0:
+        t = t[:fim]
+    t = t.removeprefix(b"<~")
+    if len(t) > max(limite * 2, 4096):
+        raise _LimiteDescompressao("stream_excede_teto")
+    saida = base64.a85decode(t)
+    if len(saida) > limite:
+        raise _LimiteDescompressao("stream_excede_teto")
+    return saida
+
+
+def _run_length(dados, limite):
+    saida, i, n = bytearray(), 0, len(dados)
+    while i < n:
+        b = dados[i]
+        if b == 128:
+            break
+        if b < 128:
+            saida += dados[i + 1:i + 2 + b]
+            i += 2 + b
+        else:
+            saida += dados[i + 1:i + 2] * (257 - b)
+            i += 2
+        if len(saida) > limite:
+            raise _LimiteDescompressao("stream_excede_teto")
+    return bytes(saida)
+
+
+def _lzw(dados, limite, antecipa=1):
+    """LZW do PDF: códigos de 9 a 12 bits, do bit mais alto para o mais baixo, 256 limpa a tabela e 257 encerra."""
+    saida = bytearray()
+    tabela = [bytes((i,)) for i in range(256)] + [b"", b""]
+    bits, ant, acum, nbits = 9, None, 0, 0
+    for byte in dados:
+        acum = (acum << 8) | byte
+        nbits += 8
+        while nbits >= bits:
+            nbits -= bits
+            codigo = (acum >> nbits) & ((1 << bits) - 1)
+            acum &= (1 << nbits) - 1
+            if codigo == 256:
+                del tabela[258:]
+                bits, ant = 9, None
+                continue
+            if codigo == 257:
+                return bytes(saida)
+            if ant is None:
+                if codigo > 257:
+                    raise ValueError("LZW: código fora da tabela")
+                ent = tabela[codigo]
+            elif codigo < len(tabela):
+                ent = tabela[codigo]
+                if len(tabela) < 4096:
+                    tabela.append(ant + ent[:1])
+            elif codigo == len(tabela) and len(tabela) < 4096:
+                ent = ant + ant[:1]
+                tabela.append(ent)
+            else:
+                raise ValueError("LZW: código fora da tabela")
+            saida += ent
+            if len(saida) > limite:
+                raise _LimiteDescompressao("stream_excede_teto")
+            ant = ent
+            if bits < 12 and len(tabela) >= (1 << bits) - antecipa:
+                bits += 1
+    return bytes(saida)
+
+
+def _flate_tolerante(dados, limite, notas=None):
+    'Flate com teto. `notas` recebe «flate_parcial» quando o zlib NÃO chegou ao fim do stream comprimido (bytes'
+
+    if limite <= 0:
+        raise _LimiteDescompressao("orcamento_esgotado")
+    try:
+        d = zlib.decompressobj()
+        saida = d.decompress(dados, limite + 1)
+        if len(saida) > limite or d.unconsumed_tail:
+            raise _LimiteDescompressao("stream_excede_teto")
+        saida += d.flush(limite + 1 - len(saida))
+        if len(saida) > limite:
+            raise _LimiteDescompressao("stream_excede_teto")
+        if not d.eof and notas is not None:
+            notas.append("flate_parcial")
+        return saida
+    except _LimiteDescompressao:
+        raise
+    except Exception:
+        pass
+    if notas is not None:
+        notas.append("flate_parcial")
+
+    d = zlib.decompressobj()
+    parcial = d.decompress(dados, limite + 1)
+    if len(parcial) > limite or d.unconsumed_tail:
+        raise _LimiteDescompressao("stream_excede_teto")
+    if not parcial:
+        raise ValueError("Flate: nada decodificado")
+    return parcial
+
+
+
+
+
+
+
+
+_MAX_PREDITOR = 2_000_000
+
+
+def _int_parm(dic, chave, padrao):
+    """Inteiro de um parâmetro do dicionário lido; `padrao` se ausente; None se o valor não se lê."""
+    valores = dic.get(chave, [])
+    if not valores:
+        return padrao
+    tipo, valor = valores[0]
+    if len(valores) > 1 or tipo != "tok" or not valor.isdigit() or len(valor) > 9:
+        return None
+    return int(valor)
+
+
+def _parms_do_stream(dic, n):
+    'Os `/DecodeParms` alinhados com os `n` filtros: dicionário lido, None (sem parâmetros) ou'
+
+    valores = (dic or {}).get(b"DecodeParms", []) + (dic or {}).get(b"DP", [])
+    if not valores:
+        return [None] * n
+    if len(valores) > 1:
+        return [_FILTRO_INDEFINIDO] * n
+    tipo, valor = valores[0]
+    if tipo == "dic":
+        itens = [(tipo, valor)]
+    elif tipo == "arr":
+        itens = list(valor)
+    elif tipo == "tok" and valor == b"null":
+        itens = []
+    else:
+        return [_FILTRO_INDEFINIDO] * n
+    saida = []
+    for i in range(n):
+        t, v = itens[i] if i < len(itens) else ("tok", b"null")
+        saida.append(v if t == "dic" else None if (t == "tok" and v == b"null") else _FILTRO_INDEFINIDO)
+    return saida
+
+
+def _tem_preditor(parm):
+    """O parâmetro pede preditor (ou não se sabe)?"""
+    if parm is None:
+        return False
+    if parm is _FILTRO_INDEFINIDO:
+        return True
+    return _int_parm(parm, b"Predictor", 1) != 1
+
+
+def _desfazer_preditor(dados, parm):
+    """Os bytes com o preditor desfeito. Levanta ValueError no que este módulo não desfaz."""
+    if parm is _FILTRO_INDEFINIDO:
+        raise ValueError("parâmetros ilegíveis")
+    pred = _int_parm(parm, b"Predictor", 1)
+    if pred == 1:
+        return dados
+    cols, cores, bpc = (_int_parm(parm, b"Columns", 1), _int_parm(parm, b"Colors", 1),
+                        _int_parm(parm, b"BitsPerComponent", 8))
+    if (pred is None or not cols or not cores or bpc not in (1, 2, 4, 8, 16) or len(dados) > _MAX_PREDITOR
+            or cols * cores * bpc > 8 * _MAX_PREDITOR):
+        raise ValueError("preditor fora do que a varredura desfaz")
+    bpp, larg = max(1, cores * bpc // 8), (cols * cores * bpc + 7) // 8
+    if pred == 2:
+        if bpc != 8:
+            raise ValueError("preditor TIFF com componente que não é de 8 bits")
+        saida = bytearray(dados)
+        for ini in range(0, len(saida), larg):
+            for i in range(ini + bpp, min(ini + larg, len(saida))):
+                saida[i] = (saida[i] + saida[i - bpp]) & 255
+        return bytes(saida)
+    if not 10 <= pred <= 15:
+        raise ValueError("preditor desconhecido")
+    saida, ant = bytearray(), bytes(larg)
+    for ini in range(0, len(dados), larg + 1):
+        tag, lin = dados[ini], bytearray(dados[ini + 1:ini + 1 + larg])
+        n = len(lin)
+        if tag == 1:
+            for i in range(bpp, n):
+                lin[i] = (lin[i] + lin[i - bpp]) & 255
+        elif tag == 2:
+            for i in range(n):
+                lin[i] = (lin[i] + ant[i]) & 255
+        elif tag == 3:
+            for i in range(n):
+                lin[i] = (lin[i] + (((lin[i - bpp] if i >= bpp else 0) + ant[i]) >> 1)) & 255
+        elif tag == 4:
+            for i in range(n):
+                a, b, c = (lin[i - bpp], ant[i], ant[i - bpp]) if i >= bpp else (0, ant[i], 0)
+                pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
+                lin[i] = (lin[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+        elif tag != 0:
+            raise ValueError("linha com marca de preditor desconhecida")
+        saida += lin
+        ant = bytes(lin) + bytes(larg - n)
+    return bytes(saida)
+
+
+def aplicar_filtros(bruto, filtros, limite=_MAX_STREAM, antecipa_lzw=1, parms=None, preditor=True, notas=None):
+    '`(bytes, estado)` da cadeia de filtros declarada. Estado: «ok»; «imagem» (a cadeia chega a um filtro de'
+
+
+
+
+    dados = bruto
+    for i_filtro, nome in enumerate(filtros or ()):
+        if nome in _FILTROS_DE_IMAGEM:
+            return dados, "imagem"
+        tipo = _FILTROS_PDF.get(nome)
+        if tipo is None:
+            return dados, "nao_suportado"
+        try:
+            if tipo == "flate":
+                dados = _flate_tolerante(dados, limite, notas)
+            elif tipo == "hex":
+                dados = _ascii_hex(dados, limite)
+            elif tipo == "a85":
+                dados = _ascii_85(dados, limite)
+            elif tipo == "rl":
+                dados = _run_length(dados, limite)
+            else:
+                dados = _lzw(dados, limite, antecipa_lzw)
+        except _LimiteDescompressao:
+            raise
+        except Exception:
+            return dados, "falhou"
+        parm = parms[i_filtro] if parms and i_filtro < len(parms) else None
+        if preditor and tipo in ("flate", "lzw") and _tem_preditor(parm):
+            try:
+                dados = _desfazer_preditor(dados, parm)
+            except Exception:
+                return dados, "nao_suportado"
+    return dados, "ok"
+
+
+def decodificar_stream(bruto, limite=_MAX_STREAM, filtros=None):
     'O conteúdo do stream, decodificado o bastante para ler os operadores, com teto de bytes.'
 
 
 
 
+
+
+    if filtros:
+        dec, estado = aplicar_filtros(bruto, filtros, limite)
+        if estado == "ok":
+            return dec
     try:
         return _descomprimir_com_teto(bruto, limite)
     except _LimiteDescompressao:
@@ -1417,43 +3091,409 @@ def decodificar_stream(bruto, limite=_MAX_STREAM):
 
 
 def _indice_length_indireto(dados):
-    """Mapeia (num, gen) -> inteiro para objetos simples `<n> <g> obj <int> endobj`."""
+    'Mapeia (num, gen) -> lista dos inteiros de TODAS as definições `<n> <g> obj <int> endobj` do arquivo.'
+
+
+
+
     idx = {}
     for m in _RE_OBJ_INT.finditer(dados):
-        idx[(int(m.group(1)), int(m.group(2)))] = int(m.group(3))
+        valores = idx.setdefault((int(m.group(1)), int(m.group(2))), [])
+        v = int(m.group(3))
+        if v not in valores and len(valores) < 16:
+            valores.append(v)
     return idx
 
 
 def _resolver_length(cabecalho, idx_indireto):
     m_ref = _RE_LENGTH_REF.search(cabecalho)
     if m_ref:
-        return idx_indireto.get((int(m_ref.group(1)), int(m_ref.group(2))))
+        valores = idx_indireto.get((int(m_ref.group(1)), int(m_ref.group(2))))
+        return valores[-1] if valores else None
     m_dir = _RE_LENGTH_DIRETO.search(cabecalho)
     if m_dir:
         return int(m_dir.group(1))
     return None
 
 
-def iterar_streams(dados, problemas=None):
-    'Itera `(pos_inicio_stream, bytes_brutos)` fatiando por `/Length` (direto/indireto).'
 
 
 
 
+
+
+
+_RE_OBJ_CAB = re.compile(rb"(?<![0-9])\d{1,10}\s+\d{1,5}\s+obj(?![A-Za-z0-9])")
+_RE_TOKEN_PDF = re.compile(rb"[^\x00\t\n\x0c\r ()<>\[\]{}/%]+")
+_RE_NOME_PDF = re.compile(rb"[^\x00\t\n\x0c\r ()<>\[\]{}/%]*")
+_RE_ESCAPE_NOME = re.compile(rb"#([0-9A-Fa-f]{2})")
+_RE_PAREN_PDF = re.compile(rb"[()\\]")
+_BRANCOS_PDF = frozenset(b"\x00\t\n\x0c\r ")
+_MAX_DIC_STREAM = 1_000_000
+_MAX_FINS_STREAM = 16
+_MAX_FECHOS = 256
+
+
+def _pular_brancos_pdf(dados, i, fim):
+    while i < fim:
+        c = dados[i]
+        if c in _BRANCOS_PDF:
+            i += 1
+        elif c == 0x25:
+            while i < fim and dados[i] not in (10, 13):
+                i += 1
+        else:
+            break
+    return i
+
+
+def _ler_objeto_pdf(dados, i, fim, nivel=0):
+    '`(tipo, valor, posição_seguinte)` do objeto PDF em `i`, ou None se não se lê até `fim`. Tipos: «dic»'
+
+    i = _pular_brancos_pdf(dados, i, fim)
+    if i >= fim or nivel > 40:
+        return None
+    if dados[i:i + 2] == b"<<":
+        i += 2
+        dic = {}
+        while True:
+            i = _pular_brancos_pdf(dados, i, fim)
+            if dados[i:i + 2] == b">>" and i + 2 <= fim:
+                return "dic", dic, i + 2
+            if i >= fim or dados[i] != 0x2f:
+                return None
+            m = _RE_NOME_PDF.match(dados, i + 1, fim)
+            chave = _RE_ESCAPE_NOME.sub(lambda x: bytes((int(x.group(1), 16),)), m.group(0))
+            r = _ler_valor_pdf(dados, m.end(), fim, nivel + 1)
+            if r is None:
+                return None
+            dic.setdefault(chave, []).append(r[:2])
+            i = r[2]
+    c = dados[i]
+    if c == 0x5b:
+        i += 1
+        itens = []
+        while True:
+            i = _pular_brancos_pdf(dados, i, fim)
+            if i >= fim:
+                return None
+            if dados[i] == 0x5d:
+                return "arr", itens, i + 1
+            r = _ler_valor_pdf(dados, i, fim, nivel + 1)
+            if r is None:
+                return None
+            itens.append(r[:2])
+            i = r[2]
+    if c == 0x28:
+        prof, j = 0, i
+        while True:
+            m = _RE_PAREN_PDF.search(dados, j, fim)
+            if not m:
+                return None
+            j = m.end()
+            if m.group(0) == b"\\":
+                j += 1
+            elif m.group(0) == b"(":
+                prof += 1
+            else:
+                prof -= 1
+                if prof == 0:
+                    return "str", None, j
+    if c == 0x3c:
+        j = dados.find(b">", i, fim)
+        return None if j < 0 else ("hex", None, j + 1)
+    if c == 0x2f:
+        m = _RE_NOME_PDF.match(dados, i + 1, fim)
+        return "nome", _RE_ESCAPE_NOME.sub(lambda x: bytes((int(x.group(1), 16),)), m.group(0)), m.end()
+    m = _RE_TOKEN_PDF.match(dados, i, fim)
+    return ("tok", m.group(0), m.end()) if m else None
+
+
+def _ler_valor_pdf(dados, i, fim, nivel):
+    """Um objeto, ou a referência `N G R` (tipo «ref», valor `(N, G)`)."""
+    r = _ler_objeto_pdf(dados, i, fim, nivel)
+    if r and r[0] == "tok" and r[1].isdigit():
+        r2 = _ler_objeto_pdf(dados, r[2], fim, nivel)
+        if r2 and r2[0] == "tok" and r2[1].isdigit():
+            r3 = _ler_objeto_pdf(dados, r2[2], fim, nivel)
+            if r3 and r3[0] == "tok" and r3[1] == b"R":
+                return "ref", (int(r[1]), int(r2[1])), r3[2]
+    return r
+
+
+def _dic_do_stream(dados, pos_kw, cabecalhos):
+    'O dicionário (nível de cima) do stream cuja palavra `stream` está em `pos_kw`, ou None quando não se lê.'
+
+    k = bisect.bisect_right(cabecalhos, pos_kw)
+    for ini in reversed(cabecalhos[max(0, k - 8):k]):
+        if pos_kw - ini > _MAX_DIC_STREAM:
+            break
+        r = _ler_objeto_pdf(dados, ini, pos_kw)
+        if r and r[0] == "dic" and _pular_brancos_pdf(dados, r[2], pos_kw) == pos_kw:
+            return r[1]
+    return None
+
+
+def filtros_do_stream(dic):
+    'A cadeia do `/Filter` do dicionário lido (lista de nomes, vazia sem filtro), ou None quando o dicionário'
+
+
+    if dic is None:
+        return None
+    valores = dic.get(b"Filter") or []
+    if not valores:
+        return []
+    cadeias = []
+    for tipo, valor in valores:
+        if tipo == "nome":
+            cadeias.append([valor])
+        elif tipo == "arr":
+            cadeias.append([v if t == "nome" else _FILTRO_INDEFINIDO for t, v in valor])
+        elif tipo == "tok" and valor == b"null":
+            cadeias.append([])
+        else:
+            cadeias.append([_FILTRO_INDEFINIDO])
+    return cadeias[0] if all(c == cadeias[0] for c in cadeias) else [_FILTRO_INDEFINIDO]
+
+
+def _nome_no_dic(dic, chave, nome):
+    return any(t == "nome" and v == nome for t, v in (dic or {}).get(chave, ()))
+
+
+def _antecipa_lzw(dic):
+    """O `/EarlyChange` do `/DecodeParms` (1 por padrão)."""
+    for tipo, valor in (dic or {}).get(b"DecodeParms", []) + (dic or {}).get(b"DP", []):
+        for t, v in ([(tipo, valor)] if tipo == "dic" else valor if tipo == "arr" else []):
+            if t == "dic" and any(tt == "tok" and vv == b"0" for tt, vv in v.get(b"EarlyChange", [])):
+                return 0
+    return 1
+
+
+def _flate_fecha(trecho):
+    'O trecho contém um stream zlib COMPLETO (o descompressor chega ao fim)? Acima do teto, quem decide é a'
+
+    d = zlib.decompressobj()
+    total, resto = 0, trecho
+    try:
+        while True:
+            total += len(d.decompress(resto, 1 << 20))
+            if d.eof or total > _MAX_STREAM:
+                return True
+            resto = d.unconsumed_tail
+            if not resto:
+                return False
+    except Exception:
+        return False
+
+
+def _cabecalho_zlib(b):
+    return len(b) >= 2 and (b[0] & 0x0f) == 8 and ((b[0] << 8) | b[1]) % 31 == 0
+
+
+def _seguido_de_endobj(dados, pos_endstream):
+    j = _pular_brancos_pdf(dados, pos_endstream + 9, min(len(dados), pos_endstream + 64))
+    return dados[j:j + 6] == b"endobj"
+
+
+
+
+
+
+
+_RE_STARTXREF = re.compile(rb"startxref[\x00\t\n\x0c\r ]+(\d{1,12})(?![0-9])")
+_RE_TRAILER = re.compile(rb"(?<![A-Za-z0-9_])trailer(?![A-Za-z0-9_])")
+_RE_TIPO_XREF = re.compile(rb"/Type\s*/XRef(?![A-Za-z0-9])")
+_MAX_TRAILERS = 64
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+_RE_SUBSECAO_XREF = re.compile(rb"[\x00\t\n\x0c\r ]*(\d{1,10})[ \t]+(\d{1,10})[ \t]*(?:\r\n|\r|\n)")
+_RE_ENTRADA_XREF = re.compile(rb"(\d{10}) (\d{5}) ([nf])")
+_MAX_SUBSECOES_XREF = 4096
+
+
+def _entrada_xref(dados, i_xref, fim, num):
+    'A entrada do objeto `num` na tabela xref clássica que começa em `i_xref`: ("n", deslocamento), ("f", None),'
+
+    i = i_xref + 4
+    for _ in range(_MAX_SUBSECOES_XREF):
+        s = _RE_SUBSECAO_XREF.match(dados, i, min(fim, i + 64))
+        if not s:
+            return None
+        ini, qt = int(s.group(1)), int(s.group(2))
+        if ini <= num < ini + qt:
+            e = _RE_ENTRADA_XREF.match(dados, s.end() + (num - ini) * 20)
+            if not e or e.end() > fim:
+                return None
+            return ("n", int(e.group(1))) if e.group(3) == b"n" else ("f", None)
+        i = s.end() + qt * 20
+        if i >= fim:
+            return None
+    return None
+
+
+def _dic_de_cifra(dados, i):
+    """O objeto que começa em `i` é um dicionário de cifra (não vazio e com `/Filter`)?"""
+    r = _ler_objeto_pdf(dados, i, min(len(dados), i + _MAX_DIC_STREAM))
+    return bool(r and r[0] == "dic" and r[1] and b"Filter" in r[1])
+
+
+def _um_encrypt_vale(dados, tipo, valor, xref):
+    if tipo == "dic":
+        return bool(valor) and b"Filter" in valor
+    if tipo != "ref":
+        return False
+    rx = re.compile(rb"(?<![0-9])0*%d[\x00\t\n\x0c\r ]+0*%d[\x00\t\n\x0c\r ]+obj(?![A-Za-z0-9])" % valor)
+    if xref is not None:
+        i_xref, fim, base = xref
+        e = _entrada_xref(dados, i_xref, fim, valor[0])
+        if e is not None:
+            if e[0] == "f":
+                return False
+            for off in (e[1], e[1] + base):
+                if 0 <= off < len(dados):
+                    c = rx.match(dados, _pular_brancos_pdf(dados, off, min(len(dados), off + 64)))
+                    if c:
+                        return _dic_de_cifra(dados, c.end())
+    for k, m_o in enumerate(rx.finditer(dados)):
+        if k >= 8:
+            break
+        if _fora_de_comentario_e_stream(dados, m_o.start()) and _dic_de_cifra(dados, m_o.end()):
+            return True
+    return False
+
+
+def _encrypt_vale(dados, valores, xref=None):
+    return bool(valores) and all(_um_encrypt_vale(dados, tipo, valor, xref) for tipo, valor in valores)
+
+
+def _dic_com_encrypt(dados, i, xref=None):
+    """O dicionário que começa em `i` tem um `/Encrypt` que vale? None quando ali não há dicionário legível."""
+    r = _ler_objeto_pdf(dados, i, min(len(dados), i + _MAX_DIC_STREAM))
+    if not r or r[0] != "dic":
+        return None
+    return _encrypt_vale(dados, r[1].get(b"Encrypt") or (), xref)
+
+
+def _em_comentario(dados, pos):
+    ini = max(0, pos - 4096)
+    linha = max(dados.rfind(b"\n", ini, pos), dados.rfind(b"\r", ini, pos), ini - 1) + 1
+    return b"%" in dados[linha:pos]
+
+
+def _fora_de_comentario_e_stream(dados, pos):
+    linha = max(dados.rfind(b"\n", 0, pos), dados.rfind(b"\r", 0, pos)) + 1
+    if b"%" in dados[linha:pos]:
+        return False
+    abre = max((m.start() for m in _RE_STREAM_INICIO.finditer(dados, max(0, pos - _MAX_DIC_STREAM), pos)), default=-1)
+    return abre < 0 or dados.rfind(b"endstream", abre, pos) >= 0
+
+
+def _pdf_cifrado(dados):
+    base = max(0, dados.find(b"%PDF", 0, 1024))
+    ultimo = None
+    for ultimo in _RE_STARTXREF.finditer(dados, max(0, len(dados) - 4096)):
+        pass
+    if ultimo is not None:
+        for off in {int(ultimo.group(1)), int(ultimo.group(1)) + base}:
+            if not 0 <= off < len(dados):
+                continue
+            i = _pular_brancos_pdf(dados, off, len(dados))
+            if dados[i:i + 4] == b"xref":
+                for k, t in enumerate(_RE_TRAILER.finditer(dados, i)):
+                    if k >= _MAX_TRAILERS:
+                        break
+                    if _em_comentario(dados, t.start()):
+                        continue
+                    r = _dic_com_encrypt(dados, t.end(), (i, t.start(), base))
+                    if r is not None:
+                        return r
+                    break
+            else:
+                c = _RE_OBJ_CAB.match(dados, i)
+                if c:
+                    r = _dic_com_encrypt(dados, c.end())
+                    if r is not None:
+                        return r
+
+    for k, t in enumerate(_RE_TRAILER.finditer(dados)):
+        if k >= _MAX_TRAILERS:
+            break
+        if _fora_de_comentario_e_stream(dados, t.start()) and _dic_com_encrypt(dados, t.end()):
+            return True
+    for k, t in enumerate(_RE_TIPO_XREF.finditer(dados)):
+        if k >= _MAX_TRAILERS:
+            break
+        ini = dados.rfind(b"obj", max(0, t.start() - _MAX_DIC_STREAM), t.start())
+        if ini >= 0 and _fora_de_comentario_e_stream(dados, ini) and _dic_com_encrypt(dados, ini + 3):
+            return True
+    return False
+
+
+def _sem_fim_de_linha(bruto):
+    if bruto.endswith(b"\r\n"):
+        return bruto[:-2]
+    if bruto.endswith((b"\n", b"\r")):
+        return bruto[:-1]
+    return bruto
+
+
+def _iterar_streams_dic(dados, problemas=None, cifrado=None):
+    """Itera `(pos_inicio_stream, bytes_brutos, dicionário|None, pos_do_primeiro_byte)`. Ver `iterar_streams`."""
     idx_indireto = _indice_length_indireto(dados)
+    cabecalhos = [m.end() for m in _RE_OBJ_CAB.finditer(dados)]
+    if cifrado is None:
+        cifrado = _pdf_cifrado(dados)
     n = len(dados)
     cursor = 0
+    fechos = [_MAX_FECHOS]
+
+    def _orfao(ate):
+
+
+        if problemas is not None and cursor and dados.find(b"endstream", cursor, ate) >= 0:
+            problemas.append(("stream_sem_length_truncado", cursor,
+                              "endstream sem stream correspondente: um stream foi cortado antes do fim"))
+
     while cursor < n:
         m = _RE_STREAM_INICIO.search(dados, cursor)
         if not m:
             break
         pos_kw = m.start()
         inicio = m.end()
-        cab_ini = max(0, pos_kw - 4096)
-        obj_ini = dados.rfind(b"obj", cab_ini, pos_kw)
-        cabecalho = dados[obj_ini if obj_ini >= 0 else cab_ini:pos_kw]
-        length = _resolver_length(cabecalho, idx_indireto)
-        if length is not None:
+        _orfao(pos_kw)
+        dic = _dic_do_stream(dados, pos_kw, cabecalhos)
+        lengths = []
+        if dic is not None:
+            for tipo, valor in dic.get(b"Length", []):
+                vs = ([int(valor)] if tipo == "tok" and valor.isdigit() and len(valor) <= 12
+                      else idx_indireto.get(valor, []) if tipo == "ref" else [])
+                for v in vs:
+                    if v not in lengths:
+                        lengths.append(v)
+        elif problemas is not None:
+
+
+
+            problemas.append(("stream_sem_length_truncado", pos_kw,
+                              "stream sem dicionário legível antes dele: o comprimento não é confiável"))
+
+
+        cabem = []
+        for length in lengths:
             fim = inicio + length
             if fim <= n:
                 p = fim
@@ -1462,46 +3502,158 @@ def iterar_streams(dados, problemas=None):
                 elif dados[p:p + 1] in (b"\n", b"\r"):
                     p += 1
                 if dados[p:p + 9] == b"endstream":
-                    yield pos_kw, dados[inicio:fim]
-                    cursor = p + 9
-                    continue
+                    cabem.append((fim, p))
+        if cabem:
+            fim, p = max(cabem)
+            if len(cabem) > 1 and problemas is not None:
+                problemas.append(("stream_length_divergente", pos_kw,
+                                  "/Length com mais de um valor que cai num endstream "
+                                  f"({', '.join(str(f - inicio) for f, _p in sorted(cabem)[:4])}): comprimento ambíguo"))
+            yield pos_kw, dados[inicio:fim], dic, inicio
+            cursor = p + 9
+            continue
+        if lengths:
             if problemas is not None:
                 problemas.append(("stream_length_divergente", pos_kw,
-                                  f"/Length={length} não coincide com endstream"))
+                                  f"/Length={lengths[0]} não coincide com endstream"))
 
             prox = dados.find(b"endstream", inicio)
             if prox < 0:
-                yield pos_kw, dados[inicio:]
+                yield pos_kw, dados[inicio:], dic, inicio
+                cursor = n
                 break
-            bruto = dados[inicio:prox]
-            if bruto.endswith(b"\r\n"):
-                bruto = bruto[:-2]
-            elif bruto.endswith((b"\n", b"\r")):
-                bruto = bruto[:-1]
-            yield pos_kw, bruto
+            yield pos_kw, _sem_fim_de_linha(dados[inicio:prox]), dic, inicio
             cursor = prox + 9
             continue
-        prox = dados.find(b"endstream", inicio)
-        if prox < 0:
+
+
+
+
+        fins, p = [], inicio
+        while len(fins) < _MAX_FINS_STREAM:
+            q = dados.find(b"endstream", p)
+            if q < 0:
+                break
+            fins.append(q)
+            p = q + 9
+        if not fins:
             break
-        bruto = dados[inicio:prox]
-        if bruto.endswith(b"\r\n"):
-            bruto = bruto[:-2]
-        elif bruto.endswith((b"\n", b"\r")):
-            bruto = bruto[:-1]
-        yield pos_kw, bruto
-        cursor = prox + 9
+        filtros = filtros_do_stream(dic)
+        flate = (_FILTROS_PDF.get(filtros[0]) == "flate" if filtros
+                 else filtros is None and _cabecalho_zlib(dados[inicio:inicio + 2]))
+        escolhido, bruto = fins[0], None
+        if flate and not cifrado:
+            for q in fins:
+                fechos[0] -= 1
+                if fechos[0] >= 0 and _flate_fecha(dados[inicio:q]):
+                    escolhido, bruto = q, dados[inicio:q]
+                    break
+            else:
+                if problemas is not None:
+                    problemas.append(("stream_sem_length_truncado", pos_kw,
+                                      "stream comprimido sem /Length legível não fecha em nenhum endstream"))
+        elif not flate and len(fins) > 1 and not _seguido_de_endobj(dados, fins[0]):
+            escolhido = next((q for q in fins if _seguido_de_endobj(dados, q)), fins[-1])
+            if problemas is not None:
+                problemas.append(("stream_sem_length_truncado", pos_kw,
+                                  "stream sem /Length legível traz endstream embutido"))
+        if bruto is None:
+            bruto = _sem_fim_de_linha(dados[inicio:escolhido])
+        yield pos_kw, bruto, dic, inicio
+        cursor = escolhido + 9
+    _orfao(n)
 
 
-def _streams(dados, problemas=None):
+def iterar_streams(dados, problemas=None):
+    'Itera `(pos_inicio_stream, bytes_brutos)` fatiando por `/Length` (direto/indireto).'
+
+
+
+
+    for pos, bruto, _dic, _ini in _iterar_streams_dic(dados, problemas):
+        yield pos, bruto
+
+
+def iterar_streams_filtros(dados, problemas=None):
+    'Como `iterar_streams`, com a cadeia de filtros declarada: `(pos, bytes_brutos, filtros)`, para'
+
+    for pos, bruto, dic, _ini in _iterar_streams_dic(dados, problemas):
+        yield pos, bruto, filtros_do_stream(dic)
+
+
+def _rotulo_isento(dic):
+    'O dicionário diz que o stream é imagem ou xref stream (bytes que não guardam operador de página)? Só vale'
+
+    subtipos = (dic or {}).get(b"Subtype", [])
+
+    imagem = bool(subtipos) and all(t == "nome" and v == b"Image" for t, v in subtipos)
+    return imagem or _nome_no_dic(dic, b"Type", b"XRef")
+
+
+def _decodificar_declarado(bruto, dic, limite, pos, problemas, cifrado, conteudo=False, notas=None):
+    'O stream decodificado pela cadeia declarada; o que a cadeia não abre (e não é imagem nem arquivo cifrado)'
+
+
+
+    filtros = filtros_do_stream(dic)
+    if filtros:
+        isento = not conteudo and _rotulo_isento(dic)
+        dec, estado = aplicar_filtros(bruto, filtros, limite, _antecipa_lzw(dic),
+                                      parms=_parms_do_stream(dic, len(filtros)), preditor=not isento, notas=notas)
+        if estado == "ok":
+            return dec
+        if estado != "imagem" and problemas is not None and not cifrado and not isento:
+            nomes = "/".join(f.decode("latin-1", "replace")[:24] for f in filtros[:4])
+            if estado == "nao_suportado":
+                problemas.append(("stream_filtro_nao_suportado", pos,
+                                  f"filtro que a varredura não abre ({nomes}): o conteúdo deste stream não foi lido"))
+            else:
+                problemas.append(("stream_filtro_falhou", pos,
+                                  f"o stream não decodifica com o filtro declarado ({nomes}): conteúdo não lido"))
+    return decodificar_stream(bruto, limite=limite)
+
+
+def _flate_alem_do_length(dados, inicio, fim, fechos):
+    'O stream Flate fatiado pelo `/Length` não fechou. Há um `endstream` ADIANTE em que o zlib fecha? Devolve a'
+
+
+    p = dados.find(b"endstream", fim)
+    if p < 0:
+        return None
+    for _ in range(_MAX_FINS_STREAM):
+        p = dados.find(b"endstream", p + 9)
+        if p < 0:
+            return None
+        fechos[0] -= 1
+        if fechos[0] < 0:
+            return None
+        if _flate_fecha(dados[inicio:p]):
+            return p
+    return None
+
+
+def _streams(dados, problemas=None, conteudo=None):
+    """`conteudo(pos)`: o stream que começa em `pos` é referido como conteúdo de página? (None = não se sabe.)"""
     restante = _MAX_STREAM
-    for pos, bruto in iterar_streams(dados, problemas):
+    cifrado = _pdf_cifrado(dados)
+    fechos = [_MAX_FECHOS]
+    for pos, bruto, dic, inicio in _iterar_streams_dic(dados, problemas, cifrado):
         if restante <= 0:
             if problemas is not None:
                 problemas.append(("stream_teto_excedido", pos, "orçamento total de descompressão excedido"))
             break
         try:
-            dec = decodificar_stream(bruto, limite=restante)
+            notas = []
+            e_conteudo = bool(conteudo(pos)) if conteudo else False
+            dec = _decodificar_declarado(bruto, dic, restante, pos, problemas, cifrado, e_conteudo, notas)
+            if notas and not cifrado and (e_conteudo or not _rotulo_isento(dic)):
+                alem = _flate_alem_do_length(dados, inicio, inicio + len(bruto), fechos)
+                if alem is not None:
+                    if problemas is not None:
+                        problemas.append(("stream_length_divergente", pos,
+                                          "o /Length corta o stream antes do fim da compressão, que fecha num "
+                                          "endstream adiante"))
+                    dec = _decodificar_declarado(dados[inicio:alem], dic, restante, pos, None, cifrado, e_conteudo)
         except _LimiteDescompressao as e:
             if problemas is not None:
                 problemas.append(("stream_teto_excedido", pos, f"descompressão PDF excedeu teto ({e})"))
@@ -1538,8 +3690,85 @@ SEM_PAGINA = "página não identificada"
 def _valor_de(corpo, chave):
     'O que vem depois de `/Chave` num dicionário de objeto: a lista `[...]` inteira, ou a'
 
-    m = re.search(rb"/" + chave + rb"\s*(\[[^\]]*\]|\d{1,10}\s+\d{1,5}\s+R)", corpo)
-    return [int(n) for n in _RE_REF.findall(m.group(1))] if m else []
+    cabeca = _RE_CABECA_VALOR.get(chave)
+    if cabeca is None:
+        cabeca = _RE_CABECA_VALOR[chave] = re.compile(rb"/" + chave + rb"\s*(?:(\[)|(\d{1,10}\s+\d{1,5}\s+R))")
+    for valor in _listas_ou_refs(corpo, cabeca):
+        return [int(n) for n in _RE_REF.findall(valor)]
+    return []
+
+
+
+
+
+
+_RE_CABECA_VALOR = {}
+_RE_CONTENTS_CABECA = re.compile(rb"/Contents[\x00\t\n\x0c\r ]*(?:(\[)|(\d{1,10}\s+\d{1,5}\s+R))")
+
+
+def _listas_ou_refs(bloco, cabeca):
+    """Gera, na ordem, o valor de cada ocorrência da chave de `cabeca`: a lista `[...]` inteira ou a referência."""
+    pos, sem_fecho = 0, False
+    while True:
+        m = cabeca.search(bloco, pos)
+        if not m:
+            return
+        if m.group(1) is None:
+            yield m.group(2)
+            pos = m.end()
+            continue
+        fim = -1 if sem_fecho else bloco.find(b"]", m.end())
+        if fim < 0:
+            sem_fecho = True
+            pos = m.end()
+            continue
+        yield bloco[m.start(1):fim + 1]
+        pos = fim + 1
+
+
+
+
+
+
+
+
+
+
+_RE_CAB_OBJ_INI = re.compile(rb"\s*\d{1,10}\s+\d{1,5}\s+obj\s*")
+
+
+def _desescapar_nomes(b):
+    return _RE_ESCAPE_NOME.sub(lambda x: bytes((int(x.group(1), 16),)), b) if b"#" in b else b
+
+
+def _refs_de_conteudo(corpos, comprimidos, completo):
+    """`(números, todos)`: os objetos referidos como conteúdo de página; `todos` quando não dá para saber."""
+    if not completo:
+        return set(), True
+    refs, soltas = set(), set()
+    for bloco in list(corpos.values()) + list(comprimidos):
+        bloco = _desescapar_nomes(bloco)
+        for valor in _listas_ou_refs(bloco, _RE_CONTENTS_CABECA):
+            refs.update(int(n) for n in _RE_REF.findall(valor))
+    pendentes = list(refs)
+    for _ in range(4096):
+        if not pendentes:
+            break
+        num = pendentes.pop()
+        corpo = corpos.get(num)
+        if corpo is None:
+            soltas.add(num)
+            continue
+        resto = corpo[_RE_CAB_OBJ_INI.match(corpo).end():]
+        if resto[:1] == b"[":
+            for n in _RE_REF.findall(resto):
+                if int(n) not in refs:
+                    refs.add(int(n))
+                    pendentes.append(int(n))
+    if soltas or pendentes:
+        for bloco in comprimidos:
+            refs.update(int(n) for n in _RE_REF.findall(bloco))
+    return refs, False
 
 
 class _MapaDePaginas:
@@ -1745,7 +3974,9 @@ def _legivel(t):
 
 
 LIMIAR_QUASE_BRANCO = 0.92
-_RE_TOK = re.compile(rb"\((?:\\.|[^\\()])*\)|<[0-9A-Fa-f\s]*>|[-+]?(?:\d+\.?\d*|\.\d+)"
+
+
+_RE_TOK = re.compile(rb"\((?:\\.|[^\\()])*(?:\)|\\?\Z)|<[0-9A-Fa-f\s]*>|[-+]?(?:\d+\.?\d*|\.\d+)"
                      rb"|/[^\s/\[\]()<>{}%]*|[A-Za-z'\"][A-Za-z0-9*'\"]*|[\[\]]", re.S)
 _OPS_COR = {b"g": 1, b"rg": 3, b"k": 4, b"sc": 0, b"scn": 0}
 _OPS_PINTA = {b"f", b"F", b"f*", b"B", b"B*", b"b", b"b*"}
@@ -1927,7 +4158,8 @@ _RE_NOME_REF = re.compile(rb"/([^\s/<>\[\]()]+)\s+(\d{1,10})\s+\d{1,5}\s+R")
 _RE_OC_BDC = re.compile(rb"/OC\s*/([^\s/<>\[\]()]+)\s*BDC(.*?)EMC", re.S)
 _RE_OC_REF = re.compile(rb"/OC\s+(\d{1,10})\s+\d{1,5}\s+R")
 _RE_IMAGEM = re.compile(rb"/Subtype\s*/Image\b")
-_RE_TOK_STR = re.compile(rb"\((?:\\.|[^\\()])*\)|<[0-9A-Fa-f\s]*>", re.S)
+_RE_FORMULARIO = re.compile(rb"/Subtype\s*/Form\b")
+_RE_TOK_STR = re.compile(rb"\((?:\\.|[^\\()])*(?:\)|\\?\Z)|<[0-9A-Fa-f\s]*>", re.S)
 _RE_INFO = re.compile(rb"/Info\s+(\d{1,10})\s+\d{1,5}\s+R")
 _CHAVES_INFO = (b"Title", b"Subject", b"Keywords", b"Author", b"Creator", b"Producer")
 
@@ -2156,25 +4388,43 @@ def varrer_pdf(dados, profunda=False, caminho=None, detector=None, timeout_profu
     problemas_stream = []
     pre = []
     restante_pre = _MAX_STREAM
-    for pos_pre, bruto_pre in iterar_streams(dados):
-        if len(pre) >= 200:
-            break
+    pre_completo = True
+    cifrado_pre = _pdf_cifrado(dados)
+    if cifrado_pre:
+
+        achados.append(_achado(
+            "pdf_cifrado", "baixa",
+            "PDF cifrado: a varredura não lê o conteúdo das páginas de arquivo cifrado — a conferência do teor "
+            "fica com o advogado", "/Encrypt"))
+    for pos_pre, bruto_pre, dic_pre, _ini_pre in _iterar_streams_dic(dados, None, cifrado_pre):
         if mapa.objeto_em(pos_pre) not in mapa.comprimidos:
             continue
+        if len(pre) >= 200:
+            pre_completo = False
+            break
         if restante_pre <= 0:
+            pre_completo = False
             problemas_stream.append(("stream_teto_excedido", pos_pre, "orçamento de ObjStm excedido"))
             break
         try:
-            dec_pre = decodificar_stream(bruto_pre, limite=restante_pre)
+            dec_pre = _decodificar_declarado(bruto_pre, dic_pre, restante_pre, pos_pre, None, cifrado_pre, True)
         except _LimiteDescompressao as e:
+            pre_completo = False
             problemas_stream.append(("stream_teto_excedido", pos_pre, f"ObjStm excedeu teto ({e})"))
             break
         restante_pre -= len(dec_pre)
         pre.append(dec_pre)
     refs_off, nomes_off = _camadas_off([dados] + pre)
     opacidades = _opacidades([dados] + pre, mapa.corpos)
-    for pos, dec in _streams(dados, problemas_stream):
-        if mapa.objeto_em(pos) in mapa.comprimidos:
+    refs_conteudo, tudo_conteudo = _refs_de_conteudo(mapa.corpos, pre, pre_completo)
+
+    def _e_conteudo(pos_stream):
+        return tudo_conteudo or mapa.objeto_em(pos_stream) in refs_conteudo
+
+    for pos, dec in _streams(dados, problemas_stream, _e_conteudo):
+
+        de_pagina = mapa.objeto_em(pos) in refs_conteudo
+        if mapa.objeto_em(pos) in mapa.comprimidos and not de_pagina:
             comprimidos.append(dec)
 
 
@@ -2187,7 +4437,7 @@ def varrer_pdf(dados, profunda=False, caminho=None, detector=None, timeout_profu
             continue
 
 
-        if _RE_E_EMBUTIDO.search(mapa.corpos.get(mapa.objeto_em(pos), b"")):
+        if not de_pagina and _RE_E_EMBUTIDO.search(mapa.corpos.get(mapa.objeto_em(pos), b"")):
             t = _texto_embutido(dec)
             if t:
                 textos.append(("arquivo embutido", "", t))
@@ -2197,7 +4447,7 @@ def varrer_pdf(dados, profunda=False, caminho=None, detector=None, timeout_profu
                 "caractere_invisivel", "media",
                 "caractere de largura zero no texto de uma fonte do documento — some na tela, "
                 "entra no texto extraído", "(caractere invisível removido da amostra)"), set()))[1].add(None)
-        if b"xmpmeta" in dec[:4096] or b"<rdf:RDF" in dec[:4096]:
+        if not de_pagina and (b"xmpmeta" in dec[:4096] or b"<rdf:RDF" in dec[:4096]):
             t = _texto_xml(dec.decode("utf-8", "replace"))
             if t:
                 xmp.append(t)
@@ -2206,7 +4456,9 @@ def varrer_pdf(dados, profunda=False, caminho=None, detector=None, timeout_profu
 
         pag = mapa.conteudos.get(mapa.objeto_em(pos))
         estado = estados_pagina.setdefault(pag, {}) if pag is not None else None
-        if _RE_IMAGEM.search(corpo) or not _parece_conteudo(dec):
+        corpo_nomes = _desescapar_nomes(corpo)
+        if ((_RE_IMAGEM.search(corpo_nomes) and not _RE_FORMULARIO.search(corpo_nomes) and not _e_conteudo(pos))
+                or not _parece_conteudo(dec)):
             continue
         if b"BT" not in dec:
             if estado is not None:
@@ -2245,10 +4497,16 @@ def varrer_pdf(dados, profunda=False, caminho=None, detector=None, timeout_profu
             m_ref = _RE_OC_REF.search(corpo)
             if m_ref and int(m_ref.group(1)) in refs_off:
                 camada_txt.append((onde, _amostra_de(_RE_TOK_STR.findall(dec))))
+
+
+        fim_rv = -1
         for m_rv in _RE_RECORTE_VAZIO.finditer(dec):
+            if m_rv.end() <= fim_rv:
+                continue
             m_q = _RE_Q_FECHA.search(dec, m_rv.end())
-            trecho_rv = dec[m_rv.end():m_q.start() if m_q else len(dec)]
-            blocos_rv = [b for b in _RE_BT_ET.findall(trecho_rv) if _RE_MOSTRA_TEXTO.search(b)]
+            fim_rv = m_q.start() if m_q else len(dec)
+            trecho_rv = dec[m_rv.end():fim_rv]
+            blocos_rv = [b for b in _blocos_bt_et(trecho_rv) if _RE_MOSTRA_TEXTO.search(b)]
             if blocos_rv:
                 achados.append(_achado(
                     "texto_em_recorte_vazio", "alta",
@@ -2257,7 +4515,7 @@ def varrer_pdf(dados, profunda=False, caminho=None, detector=None, timeout_profu
                     b" ".join(_RE_LITERAL.findall(b" ".join(blocos_rv)))[:200]
                     .decode("latin-1", "replace")))
                 break
-        for bloco in _RE_BT_ET.findall(dec):
+        for bloco in _blocos_bt_et(dec):
             if not _RE_MOSTRA_TEXTO.search(bloco):
                 continue
             amostra = b" ".join(_RE_LITERAL.findall(bloco))[:200].decode("latin-1", "replace")

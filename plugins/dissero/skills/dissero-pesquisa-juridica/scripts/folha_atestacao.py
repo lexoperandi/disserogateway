@@ -553,7 +553,7 @@ def itens_da_tela(dados):
     itens, _ = _para_conferir(dados)
     saida = []
     for achado in itens:
-        tipo_ancora, conteudo, sha, _ = rcm.conteudo_da_tela(achado)
+        tipo_ancora, conteudo, sha, _ = rcm.conteudo_da_tela(achado, rcm.rc.VERSAO_CONTEUDO)
 
 
         item = {"id": texto(achado.get("id")), "tipo": rcm.tipo_da_tela(achado), **conteudo,
