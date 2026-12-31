@@ -28,6 +28,13 @@
 
 
 
+
+
+
+
+
+
+
 import sys, os, json, time, argparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -85,7 +92,21 @@ def destino(raiz=None, session_id=None):
     return os.path.join(os.getcwd(), NOME)
 
 
-def montar(session_id, max_chamadas, max_paginas, escopo, ts=None):
+def _arquivo_valido(a):
+    """Identificador de documento: texto sem espaço nem controle, de até 200 caracteres."""
+    return _s(a) and len(a.strip()) <= 200 and not any(c.isspace() or ord(c) < 32 for c in a.strip())
+
+
+def _processo_valido(p):
+    'Processo em revisão, na forma que o servidor aceita: texto de até 180 caracteres, sem'
+
+    if not _s(p):
+        return False
+    v = p.strip()
+    return len(v) <= 180 and ".." not in v and not any(c in "\\/" or ord(c) < 32 for c in v)
+
+
+def montar(session_id, max_chamadas, max_paginas, escopo, ts=None, arquivos=None, processos=None):
     if not _s(session_id):
         raise ValueError("--session-id obrigatório: o aval é POR SESSÃO (id do harness, não inventado)")
     if not _s(escopo):
@@ -96,10 +117,30 @@ def montar(session_id, max_chamadas, max_paginas, escopo, ts=None):
     if max_paginas is not None and (not isinstance(max_paginas, int) or isinstance(max_paginas, bool)
                                     or max_paginas < 1):
         raise ValueError("--max-paginas deve ser inteiro ≥ 1 (ou ausente, para teto não declarado)")
+    lista = []
+    for a in (arquivos or []):
+        if not _arquivo_valido(a):
+            raise ValueError("--arquivo-id inválido: use o `arquivo_id` do documento, como a "
+                             "ferramenta o recebe (sem espaço, até 200 caracteres)")
+        if a.strip() not in lista:
+            lista.append(a.strip())
+    lista_proc = []
+    for p in (processos or []):
+        if not _processo_valido(p):
+            raise ValueError("--processo inválido: use o `processo` como a ferramenta de "
+                             "reprocessamento o recebe (até 180 caracteres, sem barra)")
+        if p.strip() not in lista_proc:
+            lista_proc.append(p.strip())
+    if not lista and not lista_proc:
+        raise ValueError("--arquivo-id obrigatório: o aval vale para o DOCUMENTO que o advogado "
+                         "aprovou; repita a opção para mais de um (para reprocessar páginas da "
+                         "revisão, use --processo)")
     return {
         "session_id": session_id.strip(),
         "max_chamadas": max_chamadas,
         "max_paginas": max_paginas,
+        "arquivos": lista,
+        "processos": lista_proc,
         "escopo": escopo.strip(),
         "concedido_em": ts.strip() if _s(ts) else time.strftime("%Y-%m-%dT%H:%M:%S"),
     }
@@ -115,6 +156,10 @@ def main(argv=None):
     ap.add_argument("--max-chamadas", dest="max_chamadas", type=int, default=1)
     ap.add_argument("--max-paginas", dest="max_paginas", type=int, default=None)
     ap.add_argument("--escopo")
+    ap.add_argument("--arquivo-id", dest="arquivos", action="append", default=[],
+                    help="arquivo_id do documento que o advogado aprovou (repetível)")
+    ap.add_argument("--processo", dest="processos", action="append", default=[],
+                    help="processo em revisão cujas páginas o advogado mandou reprocessar (repetível)")
     ap.add_argument("--raiz")
     ap.add_argument("--ts")
     ap.add_argument("--mostrar", action="store_true",
@@ -143,7 +188,8 @@ def main(argv=None):
                                                "segue bloqueada)"})
 
     try:
-        reg = montar(args.session_id, args.max_chamadas, args.max_paginas, args.escopo, args.ts)
+        reg = montar(args.session_id, args.max_chamadas, args.max_paginas, args.escopo, args.ts,
+                     arquivos=args.arquivos, processos=args.processos)
     except ValueError as e:
         return _saida({"ok": False, "erro": str(e)}, 2)
 
@@ -154,8 +200,13 @@ def main(argv=None):
         return _saida({"ok": False, "caminho": alvo, "erro": f"falha ao gravar: {e}"}, 1)
 
     return _saida({"ok": True, "caminho": alvo, "autorizacao": reg,
-                   "nota": "aval REGISTRADO — vale só para esta sessão e para "
-                           f"{reg['max_chamadas']} chamada(s) de ingestão; nova rodada exige novo aval"})
+                   "nota": "aval REGISTRADO — vale só para esta sessão, para "
+                           f"{reg['max_chamadas']} chamada(s) de ingestão e para o(s) documento(s) "
+                           "ou processo(s) listado(s); outro documento ou nova rodada exige novo aval"
+                           + (f". Passe limite_paginas_llamaparse de no máximo {reg['max_paginas']} "
+                              "na chamada. Esse limite vale para as páginas enviadas ao LlamaParse: "
+                              "o servidor lê o documento inteiro, e o teto NÃO limita as páginas do "
+                              "documento" if reg["max_paginas"] else "")})
 
 
 if __name__ == "__main__":

@@ -49,6 +49,7 @@
 
 
 
+
 import argparse
 import hashlib
 import json
@@ -59,6 +60,7 @@ import stat
 import sys
 import time
 import zipfile
+import zlib
 from datetime import date, datetime
 
 AQUI = os.path.dirname(os.path.abspath(__file__))
@@ -106,14 +108,21 @@ MENSAGENS = {
     "arquivo_ausente": "o pacote do arquivamento não está mais onde foi gravado",
     "arquivo_divergente": "o pacote do arquivamento mudou depois de gravado",
     "pasta_mudou_depois_do_arquivo": "a pasta mudou depois do arquivamento; arquive de novo",
+    "arquivo_de_regra_anterior": ("o arquivamento foi feito pela regra anterior e o pacote dele não pôde "
+                                  "ser lido para conferir o conteúdo dos arquivos; arquive de novo antes "
+                                  "de remover"),
+    "link_dentro_do_caso": ("há atalho (link simbólico ou junção) ou arquivo especial dentro da pasta; "
+                            "ele aponta para fora do caso e não é arquivado nem removido. Tire o "
+                            "atalho, se o advogado quiser, e repita"),
+    "pasta_ilegivel": "há arquivo na pasta que não pôde ser lido para a conferência; nada foi removido",
     "caso_id_divergente": "a pasta não traz mais o código deste caso; nada foi removido",
     "raiz_protegida": "a pasta é raiz de disco, pasta pessoal ou contém pasta do próprio sistema",
     "arquivo_somente_leitura": ("há arquivo ou pasta protegido contra gravação dentro do caso; "
                                 "nada foi apagado. Tire a proteção, se o advogado quiser, e repita"),
     "pasta_bloqueada": "o sistema não liberou a pasta (arquivo aberto em outro programa?); nada foi apagado",
-    "remocao_incompleta": ("a remoção parou no meio. O que faltou sair ficou numa pasta de nome "
-                           "iniciado por .dsr-saindo- ao lado da original, e o pacote do arquivamento "
-                           "continua guardado"),
+    "remocao_incompleta": ("a remoção parou no meio. O que faltou sair ficou no lugar de origem ou "
+                           "numa pasta de nome iniciado por .dsr-saindo- ao lado dele, e o pacote do "
+                           "arquivamento continua guardado"),
     "falha_ao_gravar": "não foi possível gravar",
     "falha_inesperada": "erro inesperado; confira o relatório antes de repetir",
 }
@@ -598,15 +607,100 @@ def _caso_para_ato(base, rseg, session_id, caso_id, acao, agora=None):
 
 
 
+IMPRESSAO_VERSAO = 2
+_ETIQUETAS_DE_LINK = frozenset({
+    getattr(stat, "IO_REPARSE_TAG_SYMLINK", 0xA000000C),
+    getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003),
+})
+
+
+def _info_eh_link(info):
+    """Link simbólico (qualquer sistema) ou junção NTFS, pelo resultado de `os.lstat`."""
+    return stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", None) in _ETIQUETAS_DE_LINK
+
+
+def _arquivos_da_pasta(pasta):
+    '[(caminho relativo com «/», caminho, lstat)] dos arquivos regulares, em ordem. Link,'
+
+
+
+    itens = []
+    for raiz, dirs, arqs in os.walk(pasta):
+        dirs.sort()
+        for d in dirs:
+            if _info_eh_link(os.lstat(os.path.join(raiz, d))):
+                raise ValueError("link_dentro_do_caso")
+        for a in sorted(arqs):
+            p = os.path.join(raiz, a)
+            info = os.lstat(p)
+            if _info_eh_link(info) or not stat.S_ISREG(info.st_mode):
+                raise ValueError("link_dentro_do_caso")
+            itens.append((os.path.relpath(p, pasta).replace(os.sep, "/"), p, info))
+    itens.sort(key=lambda i: i[0])
+    return itens
+
+
+def _abrir_sem_seguir(p, esperado):
+    'Abre o arquivo regular conferido em `esperado` (lstat). Se a entrada foi trocada por link'
+
+    fd = os.open(p, os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or (info.st_dev, info.st_ino) != (esperado.st_dev, esperado.st_ino):
+            raise ValueError("link_dentro_do_caso")
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _impressao(manifesto):
+    return hashlib.sha256(json.dumps(sorted(manifesto), ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def _manifesto_da_pasta(pasta):
+    """[(caminho, tamanho, sha256)] lido do disco, sem seguir link (ValueError se houver)."""
+    manifesto = []
+    for rel, p, info in _arquivos_da_pasta(pasta):
+        h, tam = hashlib.sha256(), 0
+        with _abrir_sem_seguir(p, info) as fh:
+            for bloco in iter(lambda: fh.read(1 << 20), b""):
+                h.update(bloco)
+                tam += len(bloco)
+        manifesto.append((rel, tam, h.hexdigest()))
+    return manifesto
+
+
+def _manifesto_do_pacote(z):
+    '[(caminho, tamanho, sha256)] do que está DENTRO do pacote: a impressão guardada descreve'
+
+
+
+    manifesto = []
+    for nome in z.namelist():
+        if nome.endswith("/"):
+            continue
+        h, tam = hashlib.sha256(), 0
+        with z.open(nome) as fh:
+            for bloco in iter(lambda: fh.read(1 << 20), b""):
+                h.update(bloco)
+                tam += len(bloco)
+        manifesto.append((nome, tam, h.hexdigest()))
+    return manifesto
+
+
 def _zipar(pasta, destino_zip):
     n = 0
     with zipfile.ZipFile(destino_zip, "x", zipfile.ZIP_DEFLATED) as z:
-        for raiz, dirs, arqs in os.walk(pasta):
-            dirs.sort()
-            for a in sorted(arqs):
-                p = os.path.join(raiz, a)
-                z.write(p, os.path.relpath(p, pasta))
-                n += 1
+        for rel, p, info in _arquivos_da_pasta(pasta):
+            quando = time.localtime(info.st_mtime)[:6]
+            zi = zipfile.ZipInfo(rel, date_time=quando if quando[0] >= 1980 else (1980, 1, 1, 0, 0, 0))
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            zi.external_attr = (info.st_mode & 0xFFFF) << 16
+            zi.file_size = info.st_size
+            with _abrir_sem_seguir(p, info) as origem, z.open(zi, "w") as dst:
+                shutil.copyfileobj(origem, dst, 1 << 20)
+            n += 1
     return n
 
 
@@ -620,18 +714,35 @@ def _sha_arquivo(p):
 
 def _empacotar(tipo, pasta, destino_zip):
     """Grava e confere o pacote. Levanta ValueError('arquivo_nao_conferido') se não bater."""
-    n_pasta, b_pasta, impressao = _conteudo(pasta)
-    n = _zipar(pasta, destino_zip)
-    with zipfile.ZipFile(destino_zip) as z:
-        conferido = z.testzip() is None and len(z.namelist()) == n_pasta and n == n_pasta
-    if not conferido:
+    def _descartar():
         try:
             os.remove(destino_zip)
         except OSError:
             pass
+
+    itens = _arquivos_da_pasta(pasta)
+    n_pasta, b_pasta = len(itens), sum(i[2].st_size for i in itens)
+    try:
+        n = _zipar(pasta, destino_zip)
+    except (ValueError, OSError):
+        _descartar()
+        raise
+    except RuntimeError:
+        _descartar()
+        raise ValueError("arquivo_nao_conferido")
+    manifesto = None
+    try:
+        with zipfile.ZipFile(destino_zip) as z:
+            if len(z.namelist()) == n_pasta and n == n_pasta:
+                manifesto = _manifesto_do_pacote(z)
+    except (zipfile.BadZipFile, OSError, EOFError, zlib.error):
+        manifesto = None
+    if manifesto is None or sorted(m[0] for m in manifesto) != [i[0] for i in itens]:
+        _descartar()
         raise ValueError("arquivo_nao_conferido")
     return {"tipo": tipo, "caminho": destino_zip, "sha256": _sha_arquivo(destino_zip),
-            "arquivos": n_pasta, "bytes": b_pasta, "impressao_da_pasta": impressao}
+            "arquivos": n_pasta, "bytes": b_pasta, "impressao_da_pasta": _impressao(manifesto),
+            "impressao_versao": IMPRESSAO_VERSAO}
 
 
 def arquivar(base, rseg, session_id, caso_id, destino, ts=None, agora=None):
@@ -710,6 +821,17 @@ def _bloqueio_de_gravacao(pasta):
     return None
 
 
+def _divergencia(pasta, esperada):
+    """None quando o conteúdo da pasta é o que foi arquivado; senão o código da recusa."""
+    try:
+        impressao = _impressao(_manifesto_da_pasta(pasta))
+    except ValueError as e:
+        return str(e)
+    except OSError:
+        return "pasta_ilegivel"
+    return None if impressao == esperada else "pasta_mudou_depois_do_arquivo"
+
+
 def remover(base, rseg, session_id, caso_id, ts=None, agora=None):
     c, _casos, erro = _caso_para_ato(base, rseg, session_id, caso_id, "remover", agora)
     if erro:
@@ -719,7 +841,7 @@ def remover(base, rseg, session_id, caso_id, ts=None, agora=None):
         return None, "sem_arquivo_previo"
     ultimo = arqs[-1]
     por_tipo = {p.get("tipo"): p for p in ultimo.get("pacotes") or []}
-    alvos = []
+    alvos, esperadas = [], {}
     if c["existe"]:
         cid, _criado, _e = _ler_caso_id(c["raiz"])
         if cid != caso_id:
@@ -737,8 +859,24 @@ def remover(base, rseg, session_id, caso_id, ts=None, agora=None):
             return None, "arquivo_ausente"
         if _sha_arquivo(pac["caminho"]) != pac.get("sha256"):
             return None, "arquivo_divergente"
-        if _conteudo(pasta)[2] != pac.get("impressao_da_pasta"):
-            return None, "pasta_mudou_depois_do_arquivo"
+        esperada = pac.get("impressao_da_pasta")
+        if pac.get("impressao_versao") != IMPRESSAO_VERSAO:
+
+
+
+
+            try:
+                with zipfile.ZipFile(pac["caminho"]) as z:
+                    esperada = _impressao(_manifesto_do_pacote(z))
+            except (zipfile.BadZipFile, OSError, EOFError, zlib.error, RuntimeError,
+                    NotImplementedError, ValueError):
+                return None, "arquivo_de_regra_anterior"
+            if _sha_arquivo(pac["caminho"]) != pac.get("sha256"):
+                return None, "arquivo_divergente"
+        divergencia = _divergencia(pasta, esperada)
+        if divergencia:
+            return None, divergencia
+        esperadas[tipo] = esperada
     for _tipo, pasta in alvos:
         bloqueio = _bloqueio_de_gravacao(pasta)
         if bloqueio:
@@ -754,6 +892,17 @@ def remover(base, rseg, session_id, caso_id, ts=None, agora=None):
         except OSError:
             if not saiu:
                 return None, "pasta_bloqueada"
+            return _incompleta(base, caso_id, session_id, saiu, tipo, None)
+
+
+        divergencia = _divergencia(quarentena, esperadas[tipo])
+        if divergencia:
+            try:
+                os.replace(quarentena, pasta)
+            except OSError:
+                return _incompleta(base, caso_id, session_id, saiu, tipo, os.path.basename(quarentena))
+            if not saiu:
+                return None, divergencia
             return _incompleta(base, caso_id, session_id, saiu, tipo, None)
         try:
             shutil.rmtree(quarentena)

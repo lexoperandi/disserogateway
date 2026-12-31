@@ -81,7 +81,12 @@ def capacidade_ligada(ambiente=None):
 
 _ESP = r"(?:\r\n|\s)"
 _SEP = r"(?:" + _ESP + r"?\." + _ESP + r"?|" + _ESP + r"){0,1}"
-_SEP_DV = r"(?:" + _ESP + r"?-" + _ESP + r"?|" + _ESP + r"){0,1}"
+
+
+
+_HIFENS = "\u00ad\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d"
+_HIFEN = "[-" + _HIFENS + "]"
+_SEP_DV = r"(?:" + _ESP + r"?" + _HIFEN + _ESP + r"?|" + _ESP + r"){0,1}"
 CPF_RX = re.compile(r"(?<!\d)\d{3}" + _SEP + r"\d{3}" + _SEP + r"\d{3}" + _SEP_DV + r"\d{2}(?!\d)")
 CNPJ_RX = re.compile(r"(?<!\d)\d{2}" + _SEP + r"\d{3}" + _SEP + r"\d{3}(?:(?:/|" + _ESP + r")" + _ESP
                      + r"?)?\d{4}" + _SEP_DV + r"\d{2}(?!\d)")
@@ -91,7 +96,7 @@ CNPJ_RX = re.compile(r"(?<!\d)\d{2}" + _SEP + r"\d{3}" + _SEP + r"\d{3}(?:(?:/|"
 _ALFA = r"[0-9A-Za-z]"
 CNPJ_ALFA_RX = re.compile(
     r"(?<![^\W_])" + _ALFA + r"{2}(?:" + _ESP + r"?\." + _ESP + r"?)?" + _ALFA + r"{3}(?:" + _ESP + r"?\." + _ESP + r"?)?"
-    + _ALFA + r"{3}(?:" + _ESP + r"?/" + _ESP + r"?)?" + _ALFA + r"{4}(?:" + _ESP + r"?-" + _ESP + r"?)?\d{2}(?![^\W_])")
+    + _ALFA + r"{3}(?:" + _ESP + r"?/" + _ESP + r"?)?" + _ALFA + r"{4}(?:" + _ESP + r"?" + _HIFEN + _ESP + r"?)?\d{2}(?![^\W_])")
 PIS_RX = re.compile(r"(?<!\d)\d{3}" + _SEP + r"\d{5}" + _SEP + r"\d{2}" + _SEP_DV + r"\d(?!\d)")
 
 
@@ -176,16 +181,18 @@ ENDERECO_RX = re.compile(
 def _telefone_ok(texto, m):
     'Telefone e o padrao mais parecido com outros numeros: exige DDD entre parenteses, o'
 
+
     if m.group(0).startswith("+55") or m.group(0).lstrip("+5 ").startswith("("):
         return True
-    return bool(_ANCORA_TELEFONE.search(texto[max(0, m.start() - 24):m.start()]))
+    return _celular_do_pix(texto, m) or bool(_ANCORA_TELEFONE.search(texto[max(0, m.start() - 24):m.start()]))
 
 
 
 
 
 
-_NUMERO_DE = r"\s*[:\-–]?\s*(?:(?:sob\s+(?:o\s+)?)?(?:n\s*[º°o.]+|n[úu]mero)\s*)?[:\-–]?\s*"
+
+_NUMERO_DE = r"\s*(?:[:\-–]\s*)?(?:(?:sob\s+(?:o\s+)?)?(?:n\s*[º°o.]+s?|n[úu]meros?)\s*)?(?:[:\-–]\s*)?"
 CNH_RX = re.compile(r"\b(?:CNH|carteira\s+(?:nacional\s+)?de\s+habilita[çc][ãa]o)\b" + _NUMERO_DE + r"(?P<v>\d{9,11})(?!\d)", re.I)
 TITULO_ELEITOR_RX = re.compile(
     r"\b(?:t[íi]tulo\s+(?:de\s+eleitora?|eleitoral)|inscri[çc][ãa]o\s+eleitoral)\b" + _NUMERO_DE
@@ -239,6 +246,218 @@ def _pix_ok(texto, m):
     return bool(_ANCORA_PIX.search(texto[max(0, m.start() - 60):m.start()]))
 
 
+
+
+
+_SC = r"[^\S\r\n]{0,6}(?:[.\-–/|]|\r?\n)?[^\S\r\n]{0,6}"
+_QUATRO = r"\d{4}" + (_SC + r"\d{4}") * 3
+_FORMAS_DE_CARTAO = tuple(re.compile(forma + r"(?!\d)") for forma in (
+    r"(?=5[0678]|6)" + _QUATRO + r"[^\S\r\n]?\d{3}", _QUATRO,
+    r"3[47]\d{2}" + _SC + r"\d{6}" + _SC + r"\d{5}", r"3[0689]\d{2}" + _SC + r"\d{6}" + _SC + r"\d{4}"))
+_VAO_RX = re.compile(_SC)
+_BANDEIRA_RX = re.compile(r"(?:2[2-7]\d\d|35\d\d|[456]\d{3})\d{12}(?:\d{3})?|3[47]\d{13}|3[0689]\d{12}")
+_ANCORA_CARTAO = re.compile(
+    r"\b(?:cart(?:[ãa]o|[õo]es)|master\s?card|maestro|amex|american\s+express|hipercard|diners|"
+    r"(?-i:Visa|VISA|Elo|ELO))\b", re.I)
+_OUTRO_NUMERO = re.compile(
+    r"\b(?:protocolos?|contratos?|propostas?|chave\s+(?:de\s+acesso|nf|da\s+nota)|nf-?e?|notas?|processos?|pedidos?|reclama[çc]\w+|boletim|"
+    r"ocorr[êe]ncia|autoriza\w+|nsu|c[óo]digo|consignado|sus|cns|matr[íi]cula|id|guia|sinistro|ap[óo]lice|transa[çc][ãa]o)\b", re.I)
+_OUTRO_NUMERO_COLADO = re.compile(_OUTRO_NUMERO.pattern + r"[^,;\n]*$", re.I)
+_ANOS_RX = re.compile(r"(?:(?:19|20)\d{2}\D*){4}")
+_LISTA = "0123456789 \t\r\n\u00a0,;/|–-.+•"
+CELULAR_CORRIDO_RX = re.compile(
+    r"(?<!\w)(?<!\d[.\-])\+?(?:55)?0?[1-9]{2}(?:9\d{8}|[2-5]\d{7})(?!\w)(?![.\-/]\d{1,3}(?!\d))")
+_ANCORA_TELEFONE_CORRIDO = re.compile(
+    r"\b(?:tel(?:efones?)?|cel(?:ular(?:es)?)?|fones?|whats?app|contatos?)(?:\(s\))?\.?(?:\s*\([^()\d\n]{1,15}\))?"
+    r"(?:\s+d[aoe]s?(?:\s+[^\W\d]+){1,3})?" + _NUMERO_DE + r"$", re.I)
+_NUM_PRONTUARIO = (
+    r"(?P<v>(?!(?:19|20)\d{2}(?![\d/\-]))(?:\d{4}[/\-]\d{2,9}|\d{1,3}(?:\.\d{3})+|\d{1,3}(?: \d{3})+|\d{3,15})(?:[/\-]\d{1,4}|-[Xx])?)"
+    r"(?![\w\-]|/\d{1,4}(?!\d)|\.\d)")
+
+_MEDIDA_RX = re.compile(r",\d\d(?!\d)|\s*(?:%|reais\b|leitos?\b|(?:[mµ]?c?g|kg|ml|mmhg|ui|bpm)\b|x\s?\d)", re.I)
+_CONTAGEM_RX = re.compile(
+    r"\s*(?:p[áa]g(?:s?\b|ina)|fl?s\b|folhas?\b|laudas?\b|documentos?\b|registros?\b|ite(?:m|ns)\b|anos?\b|m[êe]s(?:es)?\b|dias?\b|"
+    r"horas?\b|vezes\b|reais\b|leitos?\b|exames?\b|consultas?\b|comprimidos?\b|atendimentos?\b|c[áa]psulas?\b)", re.I)
+_PRESSAO_OU_ANOS_RX = re.compile(r"(?:[7-9]\d|1\d\d|2[0-4]\d)/(?:[5-9]\d|1[0-3]\d)|(?:19|20)\d{2}[/\-](?:19|20)\d{2}")
+
+_ROTULO_ALHEIO_RX = re.compile(
+    r"\b(?:leis?|resolu[çc]\w+|temas?|art(?:igos?|s?\.)|eventos?|cpf|cnpj|rg|fls?|folhas?|s[úu]mulas?|portarias?|decretos?|"
+    r"enunciados?|provimentos?|instru[çc]\w+|resp|recursos?|incisos?|bo|cid|salas?|lotes?|valor(?:es)?|multas?|telefones?|celular(?:es)?|documentos?|docs?|anexos?|quartos?|leitos?|autos)\b", re.I)
+_CPF_RX_SOLTO = re.compile(r"\d{3}\.\d{3}\.\d{3}-\d\d")
+PRONTUARIO_RX = re.compile(
+    r"\b(?:prontu[áa]rios?|pront\.)(?:\s+(?:m[ée]dicos?|cl[íi]nicos?|hospitalar(?:es)?|eletr[ôo]nicos?|odontol[óo]gicos?|"
+    r"psicol[óo]gicos?))*(?:\s+d[eoa]\s+(?:[^\d\n:;]{1,60}?,?(?=:|\s+n\s?[º°.]|\s+n[úu]mero\b|\s+no\s+\d)|"
+    r"(?-i:(?:(?:[A-Z]\.|Sra?\.|Dra?\.|d[aeo]s?|[A-ZÀ-Ý][A-Za-zÀ-ÿ]+)\s+){0,6}[A-ZÀ-Ý][A-Za-zÀ-ÿ]+)(?=\s+\d)|"
+    r"interna[çc][ãa]o|atendimento|emerg[êe]ncia|urg[êe]ncia|(?:paciente|autora?|r[ée]u?|requerente|reclamante|v[íi]tima|menor|falecid[oa])(?=\W)))?(?:\s+de(?=\s+n))?(?:\s*\([^()\d\n]{1,20}\))?(?:\s*[(|])?" + _NUMERO_DE
+    + r"(?:[-•]\s*)?" + _NUM_PRONTUARIO, re.I)
+PRONTUARIO_LISTA_RX = re.compile(r"(?<=\d)(?:[^\S\r\n]*(?:[,;/]|\r?\n)\s*(?:[-•]\s*)?|\s+e\s+)" + _NUM_PRONTUARIO, re.I)
+_ANCORA_PRONTUARIOS = re.compile(r"\bprontu[áa]rio(?P<s>s)?(?:\s+(?:m[ée]dicos?|cl[íi]nicos?))?" + _NUMERO_DE + r"$", re.I)
+
+
+def _luhn(valor):
+    digitos = [int(c) for c in reversed(valor) if c.isdigit()]
+    return sum(d if i % 2 == 0 else sum(divmod(2 * d, 10)) for i, d in enumerate(digitos)) % 10 == 0
+
+
+def _antes_da_lista(texto, inicio):
+    """O texto antes do número, sem os outros números da mesma lista («Cartões: A, B e C»)."""
+    antes = texto[max(0, inicio - 4000):inicio]
+    while True:
+        curto = antes.rstrip(_LISTA)
+        if curto[-2:] in (" e", "\ne") and len(curto) > 2 and curto[-3].isdigit():
+            curto = curto[:-2]
+        if curto == antes:
+            return antes
+        antes = curto
+
+
+class _Cartoes:
+    'Acha cartão olhando a sequência inteira de grupos: escolhe a divisão mais provável, e só então decide o que sai.'
+
+
+
+
+    groupindex = {}
+
+    @staticmethod
+    def _sequencias(texto):
+        grupos = []
+        for g in re.finditer(r"\d+", texto):
+            if grupos and not (g.start() - grupos[-1].end() <= 14 and _VAO_RX.fullmatch(texto, grupos[-1].end(), g.start())):
+                yield grupos
+                grupos = []
+            grupos.append(g)
+        if grupos:
+            yield grupos
+
+    @staticmethod
+    def _candidatos(texto, grupos):
+        """(nota, certo, primeiro grupo, grupo seguinte ao último, casamento) de cada divisão possível."""
+        fim_de = {g.end(): i + 1 for i, g in enumerate(grupos)}
+        for i, g in enumerate(grupos):
+            for forma in _FORMAS_DE_CARTAO:
+                m = forma.match(texto, g.start())
+                if not m or _ANOS_RX.fullmatch(m.group(0)):
+                    continue
+                digitos = re.sub(r"\D", "", m.group(0))
+                certo = bool(_BANDEIRA_RX.fullmatch(digitos)) and _luhn(digitos)
+                if digitos[0] not in "23456":
+
+                    if digitos[0] == "0" or not any(_luhn(d + digitos[1:]) for d in "23456"):
+                        continue
+                elif len(digitos) == 14 and not certo:
+                    continue
+
+                iguais = len(set(re.findall(r"\D+", m.group(0)))) <= 1
+                nota = (1 + 2 * iguais + 1.5 * certo + 0.5 * (len(digitos) == 19) - 0.5 * (digitos[0] not in "23456")
+                        - 2 * bool(re.match(r",\d", texto[m.end():m.end() + 2]))
+                        - bool(re.match(r"(?:19|20)\d\d(?!\d)", m.group(0))) - (texto[max(0, g.start() - 1):g.start()] == "/"))
+                yield nota, certo, i, fim_de[m.end()], m
+
+    @staticmethod
+    def _escolhidos(candidatos, total):
+        por_inicio = {}
+        for c in candidatos:
+            por_inicio.setdefault(c[2], []).append(c)
+        melhor = [(0, None)] * (total + 1)
+        for i in range(total - 1, -1, -1):
+            melhor[i] = (melhor[i + 1][0], None)
+            for c in por_inicio.get(i, ()):
+                if c[0] + melhor[c[3]][0] >= melhor[i][0]:
+                    melhor[i] = (c[0] + melhor[c[3]][0], c)
+        i = 0
+        while i < total:
+            c = melhor[i][1]
+            if c:
+                yield c
+            i = c[3] if c else i + 1
+
+    def finditer(self, texto):
+        for grupos in self._sequencias(texto):
+            if grupos[-1].end() - grupos[0].start() < 14:
+                continue
+            escolhidos = list(self._escolhidos(self._candidatos(texto, grupos), len(grupos)))
+            dos_certos = {i for c in escolhidos if c[1] for i in range(c[2], c[3])}
+            for _nota, certo, ini, fim, m in escolhidos:
+                if self._ok(texto, m, certo, *self._vizinhanca(texto, grupos, ini, fim, dos_certos)):
+                    yield m
+
+    @staticmethod
+    def _vizinhanca(texto, grupos, ini, fim, dos_certos):
+        """Grupos de quatro dígitos seguidos em volta: quantos são, e quantos da mesma linha não são de cartão certo, de data nem de valor."""
+        p, u = ini, fim
+        piso, teto = max(0, ini - 12), min(len(grupos), fim + 12)
+        while ini > piso and len(grupos[ini - 1].group(0)) == 4:
+            ini -= 1
+        while fim < teto and len(grupos[fim].group(0)) == 4:
+            fim += 1
+
+        de, ate = ini, fim
+        if not re.search(r"[|\n]", texto[grupos[p].start():grupos[u - 1].end()]):
+            de, ate = p, u
+            while de > ini and not re.search(r"[|\n]", texto[grupos[de - 1].end():grupos[de].start()]):
+                de -= 1
+            while ate < fim and not re.search(r"[|\n]", texto[grupos[ate - 1].end():grupos[ate].start()]):
+                ate += 1
+        soltos = sum(1 for i in range(de, ate) if i not in dos_certos and texto[max(0, grupos[i].start() - 1):grupos[i].start()] != "/"
+                     and not re.match(r",\d", texto[grupos[i].end():grupos[i].end() + 2]))
+        return fim - ini, soltos
+
+    @staticmethod
+    def _ok(texto, m, certo, seguidos, soltos):
+        antes = _antes_da_lista(texto, m.start())[-60:]
+        ancoras = list(_ANCORA_CARTAO.finditer(antes))
+        outro = not ancoras or _OUTRO_NUMERO.search(antes[ancoras[-1].end():])
+        if seguidos == 11 and outro:
+            return False
+        if ancoras and (certo or not outro):
+            return True
+
+        return certo and not m.group(0).isdigit() and soltos < 2
+
+
+CARTAO_RX = _Cartoes()
+
+
+def _celular_do_pix(texto, m):
+    """Celular (DDD e nove dígitos começando em 9) usado como chave: «Pix» antes, na mesma linha ou até 60 caracteres."""
+    nacional = re.sub(r"\D", "", m.group(0))
+    nacional = (nacional[2:] if len(nacional) >= 13 and nacional.startswith("55") else nacional).lstrip("0")
+    if len(nacional) != 11 or nacional[2] != "9":
+        return False
+    antes = texto[max(0, m.start() - 160):m.start()]
+    if _OUTRO_NUMERO_COLADO.search(re.split(r"\bpix\b", antes, flags=re.I)[-1]):
+        return False
+    return _pix_ok(texto, m) or bool(_ANCORA_PIX.search(antes.rsplit("\n", 1)[-1]))
+
+
+def _celular_corrido_ok(texto, m):
+    if m.group(0).startswith("+55") or _celular_do_pix(texto, m):
+        return True
+    ancora = (_ANCORA_TELEFONE_CORRIDO.search(texto[max(0, m.start() - 80):m.start()])
+              or _ANCORA_TELEFONE_CORRIDO.search(_antes_da_lista(texto, m.start())[-80:]))
+    celular = re.fullmatch(r"\+?(?:55)?0?\d\d9\d{8}", m.group(0))
+    return bool(ancora) and bool(celular or not _OUTRO_NUMERO_COLADO.search(ancora.group(0)))
+
+
+def _prontuario_ok(texto, m):
+    valor, rotulo, depois = m.group("v"), texto[m.start():m.start("v")], texto[m.end("v"):m.end("v") + 20]
+    if _OUTRO_NUMERO_COLADO.search(rotulo) or _ROTULO_ALHEIO_RX.search(rotulo) or _MEDIDA_RX.match(depois) or _CPF_RX_SOLTO.fullmatch(valor):
+        return False
+    if re.search(r"n\s*[º°.]|n[úu]mero", rotulo, re.I):
+        return True
+    return not _PRESSAO_OU_ANOS_RX.fullmatch(valor) and (len(valor) > 4 or not _CONTAGEM_RX.match(depois))
+
+
+def _prontuario_lista_ok(texto, m):
+    valor, depois = m.group("v"), texto[m.end("v"):m.end("v") + 20]
+    ancora = _ANCORA_PRONTUARIOS.search(_antes_da_lista(texto, m.start("v"))[-60:])
+    if not ancora or _MEDIDA_RX.match(depois) or _CPF_RX_SOLTO.fullmatch(valor) or len(valor) == 14 and valor.isdigit():
+        return False
+
+    return len(valor) > 4 or bool(ancora.group("s")) and not _CONTAGEM_RX.match(depois)
+
+
 AVISO_SENHA = ("SENHA_NO_DOCUMENTO: o documento traz senha de acesso. Ela foi mascarada no texto lido, mas continua no "
                "arquivo original. Convém trocar a senha e não guardá-la nos documentos do caso.")
 
@@ -262,6 +481,10 @@ PADROES_DOCUMENTO = (
     ("DOC_PESSOAL", INSCRICAO_ESTADUAL_RX, 0.85, None),
     ("DOC_PESSOAL", PLACA_RX, 0.8, _placa_ok),
     ("CONTA", CHAVE_PIX_RX, 0.85, _pix_ok),
+    ("CONTA", CARTAO_RX, 0.85, None),
+    ("TELEFONE", CELULAR_CORRIDO_RX, 0.85, _celular_corrido_ok),
+    ("DOC_PESSOAL", PRONTUARIO_RX, 0.85, _prontuario_ok),
+    ("DOC_PESSOAL", PRONTUARIO_LISTA_RX, 0.8, _prontuario_lista_ok),
     ("CONTA", BOLETO_RX, 0.85, None),
     ("RG", RG_ORGAO_RX, 0.85, None),
 )
@@ -490,7 +713,14 @@ NAO_COBERTO = (
     "CNH, título de eleitor, CTPS, cartão do SUS, passaporte, RENAVAM e inscrição estadual SEM o rótulo antes do "
     "número (o mesmo vale para o número do benefício e a matrícula de servidor), matrícula de imóvel, que fica de "
     "propósito, CID e outros dados de saúde, que a peça precisa, placa sem 'placa' nem veículo na mesma linha, e chave aleatória sem 'Pix' antes",
-    "telefone sem DDD entre parênteses, sem o +55 e sem palavra-âncora (tel., celular, fone, contato)",
+    "telefone sem DDD entre parênteses, sem o +55, sem palavra-âncora (tel., celular, fone, contato) e, no celular, sem 'Pix' antes",
+    "número de cartão de crédito ou débito sem a palavra 'cartão' nem a bandeira antes, ou apresentado como outro número "
+    "(protocolo, contrato, código, matrícula, transação), quando vem corrido, com o dígito de controle errado ou no meio de outros grupos de quatro dígitos, e os quatro últimos dígitos; número de prontuário sem a "
+    "palavra logo antes ou com letras; celular sem separador longe da palavra-âncora, "
+    "com nome entre os números da lista, ou apresentado como protocolo, contrato ou transação do Pix; e o fim de listas com centenas "
+    "de números",
+    "endereço IP, IMEI e endereço MAC: ficam de propósito, porque no crime e no ilícito pela internet são a prova; se "
+    "identificarem alguém no caso, inclua-os na revisão antes de enviar o texto",
     "endereço sem logradouro reconhecível (Rua, Av., Travessa…) seguido de número ou s/n",
     "identificador com DÍGITO partido no meio de um grupo pela quebra de linha (separador na "
     "quebra é aceito; dígito na linha seguinte não é reconstituído)",
@@ -516,7 +746,7 @@ def _formatado(valor, minimo=MINIMO_SEPARADORES):
 
 
 
-    return sum(1 for c in str(valor or "") if c in _SEPARADORES) >= minimo
+    return sum(1 for c in str(valor or "") if c in _SEPARADORES or c in _HIFENS) >= minimo
 
 
 def _mascara_digito_invalido():
@@ -1421,9 +1651,10 @@ def _chave_de_entidade(tipo, valor):
         so_digitos = re.sub(r"\D", "", texto)
         if len(so_digitos) >= 12 and so_digitos.startswith("55"):
             so_digitos = so_digitos[2:]
+        so_digitos = so_digitos.lstrip("0") or so_digitos
         if so_digitos:
             return (tipo, so_digitos)
-    if tipo in ("CPF", "CNPJ", "PIS", "CNJ", "OAB"):
+    if tipo in ("CPF", "CNPJ", "PIS", "CNJ", "OAB") or (tipo == "CONTA" and any(f.fullmatch(texto) for f in _FORMAS_DE_CARTAO)):
         so_digitos = re.sub(r"\D", "", texto)
         if so_digitos:
             return (tipo, so_digitos)
@@ -1538,20 +1769,90 @@ def _rx_valor_dobrado(valor):
         re.sub(_APOSTROFO, lambda _m: _APOSTROFO, re.escape(p)) for p in palavras) + r"(?![^\W_])")
 
 
+
+
+
+
+
+
+
+
+_LACUNA_IDENTIFICADOR = r"[\W_]*"
+
+_FORMAS_DE_CARACTERE = {}
+
+
+def _formas(caractere):
+    'Classe de regex com todas as formas em que o Unicode escreve o dígito ou a letra ASCII:'
+
+
+
+
+    if not _FORMAS_DE_CARACTERE:
+        tabela = {}
+        for ponto in range(0x20000):
+            if 0xD800 <= ponto <= 0xDFFF:
+                continue
+            c = chr(ponto)
+            valor = unicodedata.digit(c, None)
+            if valor is not None:
+                tabela.setdefault(str(valor), set()).add(c)
+            if ponto > 0x7F:
+                plano = unicodedata.normalize("NFKC", c)
+                if len(plano) == 1 and plano.isascii() and plano.isalnum():
+                    tabela.setdefault(plano.upper(), set()).add(c)
+        for chave in "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+            formas = tabela.get(chave, set()) | {chave, chave.lower()}
+            _FORMAS_DE_CARACTERE[chave] = "[" + "".join(re.escape(f) for f in sorted(formas)) + "]"
+    chave = str(caractere)
+    if len(chave) == 1 and not chave.isascii():
+
+        valor = unicodedata.digit(chave, None)
+        chave = str(valor) if valor is not None else unicodedata.normalize("NFKC", chave)
+    return _FORMAS_DE_CARACTERE.get(chave.upper()) or re.escape(str(caractere))
+
+
+
+
+
+
+
+
+
+_CARACTERES_SEM_FRONTEIRA = 11
+
+
 def _rx_identificador(tipo, valor):
     """`_rx_digitos`, salvo no CNPJ com letra, em que contam todos os caracteres."""
     if tipo == "CNPJ" and re.search(r"[A-Za-z]", str(valor)):
-        return re.compile(r"(?<![^\W_])" + r"(?:\r\n|[\s./\-]){0,3}".join(_alfanumericos(valor)) + r"(?![^\W_])", re.I)
+        alfa = _alfanumericos(valor)
+        solto = len(alfa) >= _CARACTERES_SEM_FRONTEIRA
+        return re.compile(("" if solto else r"(?<![^\W_])") + _LACUNA_IDENTIFICADOR.join(_formas(c) for c in alfa)
+                          + ("" if solto else r"(?![^\W_])"), re.I)
     return _rx_digitos(valor)
 
 
 def _rx_digitos(valor):
-    'Regex dos dígitos do identificador com qualquer separador (ponto, hífen, barra, espaço,'
+    'Regex dos dígitos do identificador, em qualquer forma Unicode, com qualquer coisa que não'
+
+
 
     d = _digitos(valor)
     if len(d) < MINIMO_DIGITOS_RESIDUO:
         return None
-    return re.compile(r"(?<!\d)" + r"(?:\r\n|[\s./\-]){0,3}".join(d) + r"(?!\d)")
+    miolo = _LACUNA_IDENTIFICADOR.join(_formas(c) for c in d)
+    if len(d) >= _CARACTERES_SEM_FRONTEIRA:
+        return re.compile(miolo)
+    return re.compile(r"(?<!\d)" + miolo + r"(?!\d)")
+
+
+def _colado_a_digito(texto, item):
+    'O identificador longo (`_CARACTERES_SEM_FRONTEIRA`) veio no original logo depois de outro'
+
+
+    ini = item["inicio"]
+    return (item["tipo"] in TIPOS_IDENTIFICADOR and ini > 0 and texto[ini - 1].isdigit()
+            and len(_alfanumericos(item["valor"])) >= _CARACTERES_SEM_FRONTEIRA)
 
 
 def _dentro(ini, fim, trechos):
@@ -1595,14 +1896,22 @@ def _regras_por_valor(mapping, dobrado, origem, sanitizado):
     return list(regras.values())
 
 
-def _achados_residuais(sanitizado, mapping, trechos_substituidos):
+def _achados_residuais(sanitizado, mapping, trechos_substituidos, inicios_colados=()):
     '(achados, possiveis): listas de (inicio, fim, tipo). Achado reprova; possível é nome de'
 
 
     achados, possiveis = [], []
     zonas = zonas_protegidas(sanitizado)
+    inicios_colados = frozenset(inicios_colados or ())
     for c in _candidatos_deterministicos(sanitizado):
         if _dentro(c["inicio"], c["fim"], trechos_substituidos) or c.get("julgado_citado"):
+            continue
+        if c["fim"] in inicios_colados and c["origem"] == "deterministica_padrao" \
+                and str(c["valor"]).isdigit():
+
+
+
+
             continue
         if c["origem"] not in ("deterministica", "deterministica_padrao") and _zona_de(c, zonas):
             continue
@@ -1924,15 +2233,17 @@ def _nomes_a_revisar(sanitizado, deny, trechos_substituidos=()):
     return len(_nomes_a_revisar_detalhe(sanitizado, deny, trechos_substituidos))
 
 
-def auditar_residuos(sanitizado, mapping, trechos_substituidos=(), mapping_base=None, partes=None):
+def auditar_residuos(sanitizado, mapping, trechos_substituidos=(), mapping_base=None, partes=None,
+                     inicios_colados=()):
     'Auditoria residual do texto mascarado. Devolve só tipo e contagem, nunca o valor:'
+
 
 
 
     try:
         conferir = _entradas_da_lista(mapping, partes) + _entradas_de_base(mapping_base)
         achados, possiveis = _achados_residuais(sanitizado or "", conferir,
-                                                list(trechos_substituidos or ()))
+                                                list(trechos_substituidos or ()), inicios_colados)
     except Exception as erro:
         return {"aprovada": False, "codigo": CODIGO_AUDITORIA_FALHOU, "total_residuos": None,
                 "por_tipo": {}, "valores_conferidos": len(mapping or []),
@@ -2010,6 +2321,36 @@ def _propagar(texto, candidatos, lista_partes, zonas):
                 ocupado.append((ini, fim))
                 saida.append(novo)
     saida += _propagar_variantes(texto, dobrado, origem, minusculas, candidatos, ocupado, zonas)
+    return saida
+
+
+
+
+
+
+
+
+def _propagar_da_base(texto, candidatos, mapping_base):
+    ocupado = [(c["inicio"], c["fim"]) for c in candidatos]
+    vistos, saida = set(), []
+    for m in (mapping_base or {}).get("mapping") or []:
+        if not isinstance(m, dict) or m.get("valor") is None:
+            continue
+        tipo, valor = m.get("tipo"), str(m["valor"])
+        if tipo not in TIPOS_IDENTIFICADOR or len(_alfanumericos(valor)) < _CARACTERES_SEM_FRONTEIRA:
+            continue
+        rx = _rx_identificador(tipo, valor)
+        if rx is None or rx.pattern in vistos:
+            continue
+        vistos.add(rx.pattern)
+        for achado in rx.finditer(texto):
+            ini, fim = achado.start(), achado.end()
+            if any(ini < f and i < fim for i, f in ocupado):
+                continue
+            ocupado.append((ini, fim))
+            saida.append({"inicio": ini, "fim": fim, "tipo": tipo, "valor": texto[ini:fim],
+                          "chave": _chave_de_entidade(tipo, valor), "confianca": 0.95,
+                          "origem": ORIGEM_PROPAGACAO})
     return saida
 
 
@@ -2102,6 +2443,8 @@ def pseudonimizar_texto(texto, entidades_ner=None, denylist_path=None, sigiloso=
     zonas = zonas_protegidas(texto)
     if propagar:
         candidatos = _sem_sobreposicao(candidatos + _propagar(texto, candidatos, lista_partes, zonas))
+        if mapping_base:
+            candidatos = _sem_sobreposicao(candidatos + _propagar_da_base(texto, candidatos, mapping_base))
     rotulo_por_entidade, contagem = _semear_mapping_base(mapping_base, lista_partes)
     chaves_partes = {_chave_de_parte(p) for p in lista_partes}
     partes_achadas = set()
@@ -2110,6 +2453,7 @@ def pseudonimizar_texto(texto, entidades_ner=None, denylist_path=None, sigiloso=
 
 
     trechos_substituidos, tam_sanitizado = [], 0
+    inicios_colados = set()
     for item in candidatos:
         zona = _zona_de(item, zonas)
 
@@ -2151,6 +2495,8 @@ def pseudonimizar_texto(texto, entidades_ner=None, denylist_path=None, sigiloso=
         substituto = _substituto(tipo, item["valor"], marcador, estrategia)
         partes.append(substituto)
         trechos_substituidos.append((tam_sanitizado, tam_sanitizado + len(substituto)))
+        if _colado_a_digito(texto, item):
+            inicios_colados.add(tam_sanitizado)
         tam_sanitizado += len(substituto)
         entrada_mapping = {"marcador": marcador, "tipo": tipo, "valor": item["valor"],
                            "inicio": item["inicio"], "fim": item["fim"],
@@ -2165,7 +2511,8 @@ def pseudonimizar_texto(texto, entidades_ner=None, denylist_path=None, sigiloso=
         cursor = item["fim"]
     partes.append(texto[cursor:])
     sanitizado = "".join(partes)
-    auditoria = auditar_residuos(sanitizado, mapping, trechos_substituidos, mapping_base, lista_partes)
+    auditoria = auditar_residuos(sanitizado, mapping, trechos_substituidos, mapping_base, lista_partes,
+                                 inicios_colados)
     inj_entrada = detectar_injecao.varrer(texto)
     inj_saida = detectar_injecao.varrer(sanitizado)
     return {
@@ -2264,6 +2611,59 @@ def _dentro_de_git(caminho):
         if pai == atual:
             return False
         atual = pai
+
+
+def _criar_pastas_privadas(pasta):
+    """Cria os níveis que faltam com 0700 (o `mode` de `os.makedirs` só vale para o último)."""
+    faltam, atual = [], os.path.abspath(pasta)
+    while atual and not os.path.isdir(atual):
+        faltam.append(atual)
+        pai = os.path.dirname(atual)
+        if pai == atual:
+            break
+        atual = pai
+    for nivel in reversed(faltam):
+        try:
+            os.mkdir(nivel, 0o700)
+        except FileExistsError:
+            pass
+
+
+def _gravar_privado(caminho, texto, newline=None, apertar_pasta=True):
+    'Grava arquivo que traz dado real do cliente (mapa de reversão, revisão, minuta revertida)'
+
+
+
+
+    caminho = os.path.abspath(caminho)
+    pasta = os.path.dirname(caminho)
+    _criar_pastas_privadas(pasta)
+    tmp = "%s.%d.tmp" % (caminho, os.getpid())
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline=newline) as f:
+            if callable(texto):
+                texto(f)
+            else:
+                f.write(texto)
+        os.replace(tmp, caminho)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    if os.name == "posix":
+        try:
+            os.chmod(caminho, 0o600)
+            if apertar_pasta and os.stat(pasta).st_mode & 0o077:
+                os.chmod(pasta, 0o700)
+        except OSError:
+            pass
 
 
 def raiz_local_segura(override=None):
@@ -2812,18 +3212,20 @@ def main():
                                         "bate com pseudonimizacao_local.schema.json"},
                          ensure_ascii=False))
         return 2
+
+
+    _criar_pastas_privadas(os.path.dirname(os.path.abspath(args.mapping)))
     os.makedirs(os.path.dirname(os.path.abspath(args.saida)), exist_ok=True)
-    os.makedirs(os.path.dirname(os.path.abspath(args.mapping)), exist_ok=True)
     with open(args.saida, "w", encoding="utf-8", newline="") as f:
         f.write(resultado["texto_sanitizado"])
     if args.revisao:
-        os.makedirs(os.path.dirname(os.path.abspath(args.revisao)), exist_ok=True)
-        with open(args.revisao, "w", encoding="utf-8") as f:
-            f.write(md_revisao(texto, resultado, caminho_excecoes))
+        _gravar_privado(args.revisao, md_revisao(texto, resultado, caminho_excecoes))
     mapa = {k: v for k, v in resultado.items() if k != "texto_sanitizado"}
-    with open(args.mapping, "w", encoding="utf-8") as f:
+
+    def _escrever_mapa(f):
         json.dump(mapa, f, ensure_ascii=False, indent=2)
         f.write("\n")
+    _gravar_privado(args.mapping, _escrever_mapa)
     print(json.dumps({"ok": True, "saida": os.path.abspath(args.saida),
                       "mapping": os.path.abspath(args.mapping), "caso_id": caso_id,
                       "total": resultado["total"],
@@ -2907,9 +3309,9 @@ def _cli_reverter(args):
     except ReversaoRecusada as erro:
         return _recusa(erro.codigo, 1, detalhe=erro.detalhe,
                        orientacao="nada foi gravado; confira se a minuta e o mapping são da mesma peça")
-    os.makedirs(os.path.dirname(os.path.abspath(args.saida)), exist_ok=True)
-    with open(args.saida, "w", encoding="utf-8", newline="") as f:
-        f.write(r["texto"])
+
+
+    _gravar_privado(args.saida, r["texto"], newline="", apertar_pasta=False)
     print(json.dumps({"ok": True, "saida": os.path.abspath(args.saida), "modo": r["modo"],
                       "marcadores_revertidos": r["marcadores_revertidos"],
                       "marcadores_alterados_aceitos": r["marcadores_alterados_aceitos"], "avisos": r["avisos"],

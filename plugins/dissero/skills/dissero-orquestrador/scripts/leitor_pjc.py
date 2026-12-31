@@ -105,10 +105,18 @@ def _xml_do_zip(caminho):
             raise PjcRecusado("pjc_formato_desconhecido",
                               "o conteudo descompactado passa do teto de %d MB" % (
                                   TETO_XML // (1024 * 1024)))
+
+
         try:
-            return z.read(entradas[0])
+            with z.open(entradas[0]) as parte:
+                dados = parte.read(TETO_XML + 1)
         except Exception:
             raise PjcRecusado("pjc_ilegivel", "o ZIP esta corrompido ou cifrado")
+        if len(dados) > TETO_XML:
+            raise PjcRecusado("pjc_formato_desconhecido",
+                              "o conteudo descompactado passa do teto de %d MB" % (
+                                  TETO_XML // (1024 * 1024)))
+        return dados
 
 
 class _DeclaracaoRecusada(Exception):

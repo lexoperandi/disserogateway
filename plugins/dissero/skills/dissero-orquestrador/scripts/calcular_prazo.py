@@ -66,7 +66,16 @@
 
 
 
-import argparse, calendar, json, os, sys
+
+
+
+
+
+
+
+
+
+import argparse, calendar, json, os, re, sys
 from datetime import date, timedelta
 
 
@@ -134,6 +143,26 @@ COBERTURA = (
     "         rode com --calendario --escopo esfera=federal e a conferência aponta\n"
     "         divergência dia a dia. A base é CONSULTIVA — relata, não recalcula.\n"
     "  Antes de protocolar, confira o ato e as portarias do TRIBUNAL competente."
+)
+
+
+
+
+
+
+
+
+
+COBERTURA_ADMINISTRATIVA = (
+    "— COBERTURA DO CALENDÁRIO (PRAZO ADMINISTRATIVO) —\n"
+    "  Cobre: feriados nacionais (1/1, 21/4, 1/5, 7/9, 12/10, 2/11, 15/11, 20/11 e 25/12).\n"
+    "  NÃO cobre: feriado estadual ou municipal da sede do órgão, Carnaval, Sexta-feira Santa,\n"
+    "         Corpus Christi, ponto facultativo, dia sem expediente do órgão e indisponibilidade\n"
+    "         do sistema dele. Cada um entra com --feriado AAAA-MM-DD, lido no ato do órgão;\n"
+    "         sem isso conta como útil, e o vencimento nunca sai depois do real por causa dele.\n"
+    "  A DATA-ALVO e os dias úteis restantes usam o conjunto conservador: o 9/7, a segunda e a\n"
+    "         terça de Carnaval, a Sexta-feira Santa e o Corpus Christi contam como não úteis.\n"
+    "  Antes de protocolar, confira a lei do procedimento e o expediente do órgão."
 )
 
 
@@ -317,7 +346,13 @@ class Calendario:
 _SUSPENSAO_TRIBUNAL = frozenset()
 
 
+
+_SUSPENSAO_PROPRIA = None
+
+
 def em_recesso(d):
+    if _SUSPENSAO_PROPRIA is not None:
+        return _SUSPENSAO_PROPRIA[0] <= d <= _SUSPENSAO_PROPRIA[1]
     return (d.month==12 and d.day>=20) or (d.month==1 and d.day<=20) or d in _SUSPENSAO_TRIBUNAL
 
 
@@ -536,7 +571,7 @@ def _motivos_do_dia(d, cal, origem_extras, motivos_informados, suspensao):
 
 def detalhar_dias(cal, *, ini, venc, dias, contagem, susp_uteis=False, susp_corr=False,
                   decadencial=False, marcos=None, origem_extras=None, motivos_informados=None,
-                  alvo=None):
+                  alvo=None, motivo_suspensao=None):
     'O prazo dia a dia, do primeiro marco (ou do termo inicial) ao vencimento. PURA.'
 
 
@@ -549,7 +584,7 @@ def detalhar_dias(cal, *, ini, venc, dias, contagem, susp_uteis=False, susp_corr
     if contagem == "uteis":
         venc_contagem = contar_uteis(ini, dias, cal, susp_uteis)[0]
         final = venc_contagem
-        suspensao = MOTIVO_SUSPENSAO_CIVEL if susp_uteis else None
+        suspensao = (motivo_suspensao or MOTIVO_SUSPENSAO_CIVEL) if susp_uteis else None
     elif contagem == "corridos":
         venc_contagem = (contar_corridos_com_suspensao(ini, dias) if susp_corr
                          else ini + timedelta(dias - 1))
@@ -623,13 +658,14 @@ def detalhar_dias(cal, *, ini, venc, dias, contagem, susp_uteis=False, susp_corr
             "dias_contados": n, "dias": lista}
 
 
-def linhas_dia_a_dia(det, corridos_referencia="CPC, art. 224, § 1º"):
+def linhas_dia_a_dia(det, corridos_referencia="CPC, art. 224, § 1º", administrativo=False):
     """O prazo dia a dia em texto, na ordem da lista de `detalhar_dias`."""
     br = lambda iso: date.fromisoformat(iso).strftime("%d/%m/%Y")
     linhas = ["— PRAZO DIA A DIA —",
               "  Mesmo calendário da contagem acima: feriados nacionais, dias sem expediente "
-              "informados pelo advogado ou declarados no perfil e a suspensão aplicada. A base de "
-              "calendário dos tribunais só confere a conta e não entra nesta lista."]
+              + ("informados pelo advogado e a suspensão aplicada, se houver." if administrativo else
+                 "informados pelo advogado ou declarados no perfil e a suspensão aplicada. A base de "
+                 "calendário dos tribunais só confere a conta e não entra nesta lista.")]
     for item in det["dias"]:
         s = item["situacao"]
         if s in ("excluido", "marco"):
@@ -671,6 +707,9 @@ def linhas_dia_a_dia(det, corridos_referencia="CPC, art. 224, § 1º"):
                   f"{br(det['vencimento'])}.")
     linhas.append("— FIM DO PRAZO DIA A DIA —")
     return linhas
+
+
+PRORROGA_ADM = "regra geral: Lei 9.784/1999, art. 66, § 1º"
 
 
 def _datas_por_extenso(datas):
@@ -743,7 +782,22 @@ def conferir_base(caminho, escopo, ini, venc, cal):
         linhas.append("  sem divergencia entre a contagem e a base, no intervalo conferido.")
     return linhas
 
+
+
+_NORMA_RX=re.compile(r"\b(?:lei|decreto|regulamento|regimento|resolu[çc][ãa]o|portaria|provimento|instru[çc][ãa]o|"
+                     r"delibera[çc][ãa]o|ato|c[óo]digo|estatuto|norma|medida provis[óo]ria|LC|IN)\b",re.I)
+_NORMA_JUDICIAL_RX=re.compile(
+    r"\bN?C\.?\s?P\.?\s?[CP]\b|\bN?CP[CP](?:19|20)\d\d\b|\bCLT|C\.L\.T|"
+    r"C[óo]digo (?:de Processo|Processual)(?! (?:[ÉE]tico|Administrativo|Disciplinar|Tribut))|Consolida[çc][ãa]o das Leis|"
+    r"\bCNJ\b|forense|judici[áa]ri|"
+    r"\b(?:lei|decreto(?:[- ]lei)?)\s+(?:n[\w.º°]*\s+)?(?:13\.?105|5\.?452|13\.?545|14\.?365|3\.?689)\b",re.I)
 def main():
+    global _SUSPENSAO_TRIBUNAL, _SUSPENSAO_PROPRIA
+    try:
+        _main()
+    finally:
+        _SUSPENSAO_TRIBUNAL, _SUSPENSAO_PROPRIA = frozenset(), None
+def _main():
     ap=argparse.ArgumentParser(add_help=True)
 
 
@@ -776,6 +830,15 @@ def main():
                          "janeiro), pelo ato dele: no STJ, 2027-01-31 (Portaria STJ/GP 1.038/2026). "
                          "Os dias não contam, como os do CPC, art. 220; a publicação no DJEN segue "
                          "nos dias úteis. Vale para --dias com --contagem uteis")
+    ap.add_argument("--administrativo",action="store_true",
+                    help="prazo de processo administrativo (ANPD, licitação, agência, Lei 9.784): não "
+                         "segue o recesso do Judiciário de 20/12 a 20/01")
+    ap.add_argument("--suspensao-propria",metavar="LEI",
+                    help="com --administrativo e --contagem uteis: a lei do procedimento que suspende os "
+                         "prazos no fim do ano (ex.: \"Decreto 70.235 de 1972, art. 5-A\")")
+    ap.add_argument("--suspensao-propria-ate",metavar="AAAA-MM-DD",
+                    help="último dia da suspensão de --suspensao-propria, que começa em 20/12 (de 20/12 a "
+                         "31/01); obrigatória com ela, porque há órgão que volta antes de 20/01")
     ap.add_argument("--decadencial",action="store_true")
     ap.add_argument("--prescricional",action="store_true",
                     help="prazo prescricional (material), em --meses ou --anos, sem margem D-2")
@@ -812,9 +875,50 @@ def main():
                          "partir do proprio numero (Res. CNJ 65/2008). NAO substitui --escopo "
                          "informado a mao, que sempre vence. Nao altera a contagem.")
     a=ap.parse_args()
-    global _SUSPENSAO_TRIBUNAL
+    global _SUSPENSAO_TRIBUNAL, _SUSPENSAO_PROPRIA
     _SUSPENSAO_TRIBUNAL = frozenset()
+    _SUSPENSAO_PROPRIA = None
     if a.uf is not None: sys.exit(f"ERRO: {MSG_SEM_UF}")
+    if a.suspensao_propria is None and a.suspensao_propria_ate is not None:
+        sys.exit("ERRO (suspensao_propria_sem_lei): --suspensao-propria-ate vai com --suspensao-propria e a lei.")
+    if a.suspensao_propria is not None:
+        a.suspensao_propria=" ".join(a.suspensao_propria.split())
+        if not a.administrativo:
+            sys.exit("ERRO (suspensao_propria_sem_administrativo): --suspensao-propria é a suspensão da lei "
+                     "de um procedimento administrativo; use-a com --administrativo.")
+        if _NORMA_JUDICIAL_RX.search(a.suspensao_propria):
+            sys.exit("ERRO (suspensao_propria_judicial): a suspensão do CPC, da CLT e do CPP é do processo judicial "
+                     "e não vale aqui. Informe a norma do próprio procedimento, ou conte sem a opção.")
+        if not (re.search(r"\d",a.suspensao_propria) and _NORMA_RX.search(a.suspensao_propria)):
+            sys.exit("ERRO (suspensao_propria_sem_lei): informe em --suspensao-propria a norma, com a espécie e o "
+                     "número (como em «Lei 1.234 de 2010»), que suspende os prazos do órgão. Sem ela, conte sem a opção.")
+        if a.sem_suspensao:
+            sys.exit("ERRO (suspensao_propria_conflito): --suspensao-propria não combina com --sem-suspensao.")
+        if a.dias is None or a.contagem!="uteis":
+            sys.exit("ERRO (suspensao_propria_contagem): --suspensao-propria vale para prazo em --dias com "
+                     "--contagem uteis.")
+        try:
+            fim_p=date.fromisoformat(a.suspensao_propria_ate or "")
+        except ValueError:
+            fim_p=None
+        if fim_p is None or fim_p.year<1900 or not ((fim_p.month==12 and fim_p.day>=20) or fim_p.month==1):
+            sys.exit("ERRO (suspensao_propria_ate): informe em --suspensao-propria-ate o último dia da suspensão, "
+                     "de 20 de dezembro a 31 de janeiro, AAAA-MM-DD, lido na norma ou no ato do órgão.")
+        _SUSPENSAO_PROPRIA=(date(fim_p.year-(fim_p.month==1),12,20),fim_p)
+    if a.administrativo:
+        judiciais=[k for k in ("disponibilizacao","confirmacao_citacao","envio_domicilio","consulta_domicilio")
+                   if getattr(a,k)]
+        if judiciais:
+            sys.exit("ERRO (administrativo_termo_judicial): "
+                     f"{', '.join('--'+k.replace('_','-') for k in judiciais)} é termo de processo judicial. No "
+                     "administrativo, informe a ciência com --intimacao, a publicação com --publicacao ou o "
+                     "primeiro dia da contagem com --inicio.")
+        conflito=[o for o,v in (("--decadencial",a.decadencial),("--prescricional",a.prescricional),
+                                ("--suspende-recesso",a.suspende_recesso),
+                                ("--suspensao-tribunal-ate",a.suspensao_tribunal_ate is not None),
+                                ("--calendario",a.calendario is not None)) if v]
+        if conflito:
+            sys.exit(f"ERRO (administrativo_conflito): --administrativo não combina com {', '.join(conflito)}.")
     if a.suspensao_tribunal_ate is not None:
         try:
             fim_trib=date.fromisoformat(a.suspensao_tribunal_ate)
@@ -878,6 +982,9 @@ def main():
         do_perfil = feriados_do_perfil(_perfil_do_ambiente())
     except ValueError as erro:
         sys.exit(f"ERRO: {erro}")
+
+    foro_ignorado=bool(a.administrativo and do_perfil)
+    if a.administrativo: do_perfil=set()
     try:
         cal=Calendario(set(_data(f,"--feriado") for f in a.feriado)|do_perfil)
     except ValueError as erro:
@@ -914,7 +1021,17 @@ def main():
     ciencia=[]
 
 
-    if a.disponibilizacao:
+    if a.administrativo and not a.inicio:
+
+        opcao,marco=("--intimacao","Ciência") if a.intimacao else ("--publicacao","Publicação")
+        comeco=_data(a.intimacao or a.publicacao,opcao)
+        cadeia.append(f"{marco}: {comeco:%d/%m/%Y} (exclui-se o dia do começo)")
+        ini=comeco+timedelta(1)
+        if a.contagem=="uteis": ini=cal.prox_util(ini)
+        cadeia.append(f"Termo inicial ({'1º dia útil seguinte' if a.contagem=='uteis' else 'dia seguinte'}): {ini:%d/%m/%Y}")
+        ciencia=[(marco,comeco)]
+        marcos={comeco:("excluido",f"{marco.lower()}: dia do começo, excluído da contagem")}
+    elif a.disponibilizacao:
         disp=_data(a.disponibilizacao,"--disponibilizacao")
         pub=cal.prox_util(disp+timedelta(1)); cadeia.append(f"Disponibilização DJEN/DJe: {disp:%d/%m/%Y}")
         cadeia.append(f"Considerado PUBLICADO no 1º dia útil seguinte: {pub:%d/%m/%Y} (Lei 11.419, art. 4º, §3º)")
@@ -982,13 +1099,36 @@ def main():
         comeco=ini-timedelta(1)
     if a.dobro: cadeia.append(f"Prazo em DOBRO: {a.dias} → {dias} dias")
 
-    susp_uteis = (a.contagem=="uteis") and not a.sem_suspensao and not a.decadencial
+    susp_uteis = ((a.contagem=="uteis") and not a.sem_suspensao and not a.decadencial
+                  and (not a.administrativo or a.suspensao_propria is not None))
     susp_corr  = (a.contagem=="corridos") and a.suspende_recesso and not a.decadencial
-    avisos=[]; a_conferir=False
+    avisos=[]; a_conferir=False; venc_adm=None
 
 
 
-    if not a.feriado and not do_perfil:
+    janela_p=(f"de {_SUSPENSAO_PROPRIA[0]:%d/%m/%Y} a {_SUSPENSAO_PROPRIA[1]:%d/%m/%Y}" if _SUSPENSAO_PROPRIA else None)
+    if a.administrativo:
+        if a.suspensao_propria:
+            avisos.append(f"prazo ADMINISTRATIVO com a suspensão própria {janela_p}, da norma informada pelo advogado "
+                          f"({a.suspensao_propria}). Confira nela as duas datas e se ela alcança este prazo: se a "
+                          "suspensão terminar antes, o vencimento real é anterior ao calculado.")
+        else:
+            avisos.append("prazo ADMINISTRATIVO: não segue o recesso do Judiciário, e nenhuma suspensão de 20/12 a "
+                          "20/01 foi aplicada. Na regra geral federal, o prazo só se suspende por força maior "
+                          "comprovada (Lei 9.784/1999, art. 67). Confira na lei do procedimento a forma de contar e "
+                          "se há suspensão própria; se houver, informe a norma e até que dia ela suspende, e "
+                          "recalcule com --suspensao-propria e --suspensao-propria-ate.")
+        if a.dobro:
+            avisos.append("prazo em DOBRO no processo administrativo só vale se a lei do procedimento o der: a dobra "
+                          "do processo judicial não se aplica. Sem ela, o vencimento real é anterior ao calculado.")
+        if foro_ignorado:
+            avisos.append("o feriado do foro declarado no perfil ficou fora desta conta: ele é do processo judicial. "
+                          "Dia sem expediente do órgão entra com --feriado.")
+        if not a.feriado:
+            avisos.append("feriados ESTADUAIS e MUNICIPAIS da sede do órgão NÃO foram verificados: nenhum --feriado "
+                          "foi informado. Se houve, o vencimento real pode ser depois do calculado; protocolar na "
+                          "data acima não é chegar tarde.")
+    elif not a.feriado and not do_perfil:
         avisos.append("feriados ESTADUAIS e MUNICIPAIS NÃO foram verificados: o perfil não tem "
                       "foro.feriados_locais e nenhum --feriado foi informado. Se a comarca ou o "
                       "estado teve feriado no período, o vencimento real nunca é antes do calculado "
@@ -999,25 +1139,43 @@ def main():
         unidade=(f"{a.meses} {'MÊS' if a.meses==1 else 'MESES'}" if a.meses is not None
                  else f"{a.anos} {'ANO' if a.anos==1 else 'ANOS'}")
         venc,igual=somar_meses(comeco,em_meses)
-        cadeia.append(f"Contagem: {unidade} de data a data a partir de {comeco:%d/%m/%Y} (CC art. 132, § 3º)")
+        cadeia.append(f"Contagem: {unidade} de data a data a partir de {comeco:%d/%m/%Y} "
+                      f"({'Lei 9.784/1999, art. 66, § 3º' if a.administrativo else 'CC art. 132, § 3º'})")
         if igual:
             cadeia.append(f"Vence no dia de igual número: {venc:%d/%m/%Y}")
+        elif a.administrativo:
+            venc-=timedelta(1)
+            cadeia.append(f"Sem o dia {comeco.day} no mês do vencimento: vence no último dia do mês, {venc:%d/%m/%Y}")
         else:
             cadeia.append(f"Sem o dia {comeco.day} no mês do vencimento: vence no dia seguinte, {venc:%d/%m/%Y}")
         if a.decadencial:
             avisos.append("prazo DECADENCIAL: sem prorrogação garantida do vencimento — protocolar ANTES")
         elif not cal.util(venc):
-            v2=cal.prox_util(venc); cadeia.append(f"Vencimento em dia sem expediente ({venc:%d/%m/%Y}) → prorrogado: {v2:%d/%m/%Y} (CC art. 132, § 1º; na rescisória, CPC art. 975, § 1º)"); venc=v2
+            v2=cal.prox_util(venc); cadeia.append(f"Vencimento em dia sem expediente ({venc:%d/%m/%Y}) → prorrogado: {v2:%d/%m/%Y} ({PRORROGA_ADM if a.administrativo else 'CC art. 132, § 1º; na rescisória, CPC art. 975, § 1º'})"); venc=v2
     elif a.contagem=="uteis":
         venc, pulou_recesso = contar_uteis(ini, dias, cal, susp_uteis)
         if pulou_recesso and _SUSPENSAO_TRIBUNAL:
             fim_t=max(_SUSPENSAO_TRIBUNAL)
             cadeia.append(f"Contagem: {dias} dias ÚTEIS (suspensão 20/12–20/01 aplicada — CPC 220/CLT 775-A — "
                           f"e, informada pelo advogado, a do tribunal até {fim_t:%d/%m/%Y})")
+        elif a.administrativo:
+            cadeia.append(f"Contagem: {dias} dias ÚTEIS"+(f" (suspensão própria {janela_p} aplicada: {a.suspensao_propria})"
+                                                          if pulou_recesso else ""))
         else:
             cadeia.append(f"Contagem: {dias} dias ÚTEIS"+(" (suspensão 20/12–20/01 aplicada — CPC 220/CLT 775-A)" if pulou_recesso else ""))
 
-        if susp_uteis and not _SUSPENSAO_TRIBUNAL and any(
+
+
+        if susp_uteis and pulou_recesso and not a.administrativo and not _SUSPENSAO_TRIBUNAL and (
+                a.intimacao or a.publicacao or a.inicio):
+            cal_adm=Calendario({date.fromisoformat(f) for f in a.feriado})
+            venc_adm=contar_uteis(ini if a.inicio else comeco+timedelta(1),a.dias,cal_adm,False)[0]
+            avisos.insert(0,"SÓ VALE PARA PROCESSO JUDICIAL: a suspensão de 20/12 a 20/01 adiou o vencimento acima. "
+                            f"Prazo fora do processo judicial pode vencer já em {venc_adm:%d/%m/%Y}. Se é "
+                            "administrativo (ANPD, licitação, agência, Lei 9.784), recalcule com "
+                            "--administrativo; se é de cartório ou de contrato, com --sem-suspensao.")
+
+        if susp_uteis and not a.administrativo and not _SUSPENSAO_TRIBUNAL and any(
                 janela_superior(ini+timedelta(i)) for i in range((venc-ini).days+1)):
             a_conferir=True
             avisos.append("VENCIMENTO A CONFERIR SE O PROCESSO ESTÁ EM TRIBUNAL SUPERIOR: a contagem "
@@ -1034,13 +1192,14 @@ def main():
             cadeia.append(f"Contagem: {dias} dias CORRIDOS com suspensão 20/12–20/01 (CPP art. 798-A; sem exceção, confirmado pelo advogado)")
         else:
             venc=ini+timedelta(dias-1)
-            rotulo = "decadencial — Lei/CC" if a.decadencial else "CPP art. 798"
+            rotulo = ("decadencial — Lei/CC" if a.decadencial else
+                      "contínuos; regra geral da Lei 9.784/1999, art. 66, § 2º" if a.administrativo else "CPP art. 798")
             cadeia.append(f"Contagem: {dias} dias CORRIDOS ({rotulo})")
 
 
 
 
-            if not a.decadencial and any(em_recesso(ini+timedelta(i)) for i in range(dias)):
+            if not a.decadencial and not a.administrativo and any(em_recesso(ini+timedelta(i)) for i in range(dias)):
                 ref=contar_corridos_com_suspensao(ini, dias)
                 if not cal.util(ref): ref=cal.prox_util(ref)
                 avisos.append("a contagem corrida atravessa 20/12–20/01. Se o prazo é do processo "
@@ -1054,7 +1213,34 @@ def main():
         if a.decadencial:
             avisos.append("prazo DECADENCIAL: sem suspensão e sem prorrogação garantida do vencimento — protocolar ANTES")
         elif not cal.util(venc):
-            v2=cal.prox_util(venc); cadeia.append(f"Vencimento em dia sem expediente ({venc:%d/%m/%Y}) → prorrogado: {v2:%d/%m/%Y} (CPP 798 §3º / CPC 224 §1º)"); venc=v2
+            v2=cal.prox_util(venc); cadeia.append(f"Vencimento em dia sem expediente ({venc:%d/%m/%Y}) → prorrogado: {v2:%d/%m/%Y} ({PRORROGA_ADM if a.administrativo else 'CPP 798 §3º / CPC 224 §1º'})"); venc=v2
+
+
+    if (a.contagem!="uteis" or em_meses is not None) and not a.administrativo and not a.decadencial and (
+            not a.prescricional and not a.suspende_recesso) and (a.intimacao or a.publicacao or a.inicio):
+        cal_adm=Calendario({date.fromisoformat(f) for f in a.feriado})
+        comeco_adm=(ini if a.inicio else comeco+timedelta(1))-timedelta(1)
+        def _fora(qtd):
+            if em_meses is not None:
+                d,igual_adm=somar_meses(comeco_adm,em_meses)
+                if not igual_adm: d-=timedelta(1)
+            else:
+                d=comeco_adm+timedelta(qtd)
+            return d if cal_adm.util(d) else cal_adm.prox_util(d)
+        if _fora(dias)<venc:
+            venc_adm=_fora(a.dias)
+            avisos.append("a data acima segue a regra do processo judicial. Prazo de processo administrativo corre desde "
+                          f"o dia seguinte à ciência e pode vencer já em {venc_adm:%d/%m/%Y}: se este é administrativo "
+                          "(Procon, agência, órgão público), recalcule com --administrativo.")
+    if a.suspensao_propria:
+        if not pulou_recesso:
+            avisos.append(f"a suspensão informada ({janela_p}) NÃO alterou este prazo: ela não cai dentro dele. Confira "
+                          "o ano em --suspensao-propria-ate.")
+        prox=date(_SUSPENSAO_PROPRIA[0].year+1,12,20)
+        if venc>=prox:
+            avisos.append(f"o prazo passa por outro fim de ano, a partir de {prox:%d/%m/%Y}, e a suspensão desse não "
+                          "entrou na conta. Se a norma também o suspende, o vencimento real é depois do calculado; "
+                          "protocolar na data acima não é chegar tarde.")
     cadeia.append(f"VENCIMENTO LEGAL: {venc:%d/%m/%Y} ({['seg','ter','qua','qui','sex','sáb','dom'][venc.weekday()]})")
     if termo is not None:
         longa=termo["longa"]
@@ -1144,16 +1330,19 @@ def main():
             det=detalhar_dias(cal,ini=ini,venc=venc,dias=dias,contagem=a.contagem,
                               susp_uteis=susp_uteis,susp_corr=susp_corr,decadencial=a.decadencial,
                               marcos=marcos,origem_extras=origem_extras,
-                              motivos_informados=motivos_informados,alvo=alvo_reg)
+                              motivos_informados=motivos_informados,alvo=alvo_reg,
+                              motivo_suspensao=(f"suspensão própria dos prazos {janela_p} ({a.suspensao_propria})"
+                                                if a.suspensao_propria else None))
         except ValueError as erro:
             codigo,_,resto=str(erro).partition(": ")
             sys.exit(f"ERRO ({codigo}): {resto or codigo}")
     for c in cadeia: print(c)
     for w in avisos: print(f"⚠ AVISO: {w}")
     if det is not None:
-        referencia=("CPP, art. 798, § 3º; CPC, art. 224, § 1º" if a.contagem=="corridos"
+        referencia=(PRORROGA_ADM if a.administrativo else
+                    "CPP, art. 798, § 3º; CPC, art. 224, § 1º" if a.contagem=="corridos"
                     else "CPC, art. 224, § 1º")
-        for linha in linhas_dia_a_dia(det,referencia): print(linha)
+        for linha in linhas_dia_a_dia(det,referencia,a.administrativo): print(linha)
 
 
 
@@ -1194,6 +1383,7 @@ def main():
         conf_linhas.append("— CONFERÊNCIA CONTRA A BASE DE CALENDÁRIO (modo AVISO) —")
         conf_linhas.append("  O cálculo acima NÃO foi alterado por esta conferência.")
         conf_linhas.extend(conferir_base(a.calendario or None,escopo,ini,venc,cal))
+    cobertura=COBERTURA_ADMINISTRATIVA if a.administrativo else COBERTURA
     if a.registrar:
 
 
@@ -1202,7 +1392,8 @@ def main():
              "vencimento_leitura_longa":venc_longo.isoformat() if venc_longo else None,"data_alvo_D2":alvo_reg.isoformat() if alvo_reg else None,
              "margem_uteis":0 if a.prescricional else a.margem,"decadencial":bool(a.decadencial),
              "prescricional":bool(a.prescricional),
-             "natureza":"prescricional" if a.prescricional else ("decadencial" if a.decadencial else "processual"),
+             "natureza":"prescricional" if a.prescricional else ("decadencial" if a.decadencial else
+                          "administrativo" if a.administrativo else "processual"),
              "dias_uteis_restantes":restam,
              "urgente":0<=restam<=UTEIS_PARA_URGENTE,"vencido":restam<0,"referencia":hoje.isoformat(),
              "cadeia":cadeia,"avisos":avisos,"argumentos":sys.argv[1:],
@@ -1212,7 +1403,12 @@ def main():
              "processo":a.processo or None,
              "suspensao_tribunal_ate":max(_SUSPENSAO_TRIBUNAL).isoformat() if _SUSPENSAO_TRIBUNAL else None,
              "conferencia_calendario":conf_linhas,
-             "cobertura":COBERTURA.strip().split("\n")}
+             "cobertura":cobertura.strip().split("\n")}
+        if a.administrativo:
+            reg["suspensao_propria"]=a.suspensao_propria
+            reg["suspensao_propria_ate"]=_SUSPENSAO_PROPRIA[1].isoformat() if _SUSPENSAO_PROPRIA else None
+        if venc_adm is not None:
+            reg["vencimento_fora_do_judicial"]=venc_adm.isoformat()
         if det is not None:
             reg["dia_a_dia"]=det
         with open(a.registrar,"w",encoding="utf-8") as fh:
@@ -1221,6 +1417,8 @@ def main():
     if conf_linhas is not None:
         print()
         for linha in conf_linhas: print(linha)
-    print(COBERTURA)
-    print("Conferência final da intimação no DJEN e responsabilidade pelo protocolo: do advogado.")
+    print(cobertura)
+    print("Conferência final da ciência e do prazo no procedimento e responsabilidade pelo protocolo: do advogado."
+          if a.administrativo else
+          "Conferência final da intimação no DJEN e responsabilidade pelo protocolo: do advogado.")
 if __name__=="__main__": main()

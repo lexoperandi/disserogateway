@@ -1,4 +1,4 @@
-# Dissero 3.9.0
+# Dissero 3.9.1
 
 Elaboração jurídica no Claude, da leitura dos autos à peça com a sua voz.
 

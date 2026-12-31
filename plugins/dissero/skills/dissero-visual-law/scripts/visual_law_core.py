@@ -2676,11 +2676,46 @@ def realcar_trechos_no_xml(doc_xml, achar):
 
 
 
+
+
+
+
+_TETO_PARTE_XML_PACOTE = 32 * 1024 * 1024
+_TETO_PACOTE_DESCOMPRIMIDO = 512 * 1024 * 1024
+_TETO_ENTRADAS_PACOTE = 20_000
+
+
+class PacoteAcimaDoTeto(ValueError):
+    """O .docx, descomprimido, passa do teto: nada é desempacotado."""
+
+
 def unpack(docx_path, work_dir):
     if os.path.isdir(work_dir):
         shutil.rmtree(work_dir)
     os.makedirs(work_dir)
     with zipfile.ZipFile(docx_path) as z:
+        entradas = z.infolist()
+        if len(entradas) > _TETO_ENTRADAS_PACOTE:
+            raise PacoteAcimaDoTeto(
+                f"o .docx tem {len(entradas)} entradas, acima do teto de {_TETO_ENTRADAS_PACOTE}")
+        total = 0
+        for info in entradas:
+            total += info.file_size
+
+
+
+
+            componentes = [c.rstrip(" .") for c in info.filename.replace("\\", "/").split("/")]
+            gravado = "/".join(c for c in componentes if c).lower()
+            if (gravado.endswith((".xml", ".rels"))
+                    and info.file_size > _TETO_PARTE_XML_PACOTE):
+                raise PacoteAcimaDoTeto(
+                    f"a parte {info.filename[:80]!r} do .docx passa do teto de "
+                    f"{_TETO_PARTE_XML_PACOTE // (1024 * 1024)} MiB descomprimidos")
+            if total > _TETO_PACOTE_DESCOMPRIMIDO:
+                raise PacoteAcimaDoTeto(
+                    f"o .docx, descomprimido, passa do teto de "
+                    f"{_TETO_PACOTE_DESCOMPRIMIDO // (1024 * 1024)} MiB")
         z.extractall(work_dir)
     return work_dir
 
@@ -2788,9 +2823,18 @@ def _ler_parte_segura(z, nome, limite=_LIMITE_PARTE_DOCX):
     """Parte OOXML com teto descomprimido e sem DOCTYPE/ENTITY (69679198)."""
     with z.open(nome) as fh:
         raw = fh.read(limite + 1)
+    if len(raw) <= limite and _xml_nao_utf8(raw):
+        raise ValueError(f"parte {nome} recusada (codificação não UTF-8: UTF-16/UTF-32 ou "
+                         f"byte nulo)")
     if len(raw) > limite or _RX_XML_PROIBIDO.search(raw):
         raise ValueError(f"parte {nome} recusada (teto ou DOCTYPE/ENTITY)")
     return raw
+
+
+def _xml_nao_utf8(raw):
+    'A parte vem em UTF-16/UTF-32 (BOM ou byte nulo). O filtro de DOCTYPE/ENTITY é um regex de'
+
+    return raw[:2] in (b"\xff\xfe", b"\xfe\xff") or b"\x00" in raw
 
 
 def validate_docx(docx_path):
@@ -2814,6 +2858,10 @@ def validate_docx(docx_path):
                         raw = fh.read(32 * 1024 * 1024 + 1)
                     if len(raw) > 32 * 1024 * 1024:
                         errors.append(f"parte {n} excede teto descomprimido (32 MiB)")
+                        continue
+                    if _xml_nao_utf8(raw):
+                        errors.append(f"XML recusado {n}: codificação não UTF-8 (UTF-16/UTF-32 "
+                                      f"ou byte nulo)")
                         continue
                     if re.search(rb"<!\s*(?:DOCTYPE|ENTITY)\b", raw, re.I):
                         errors.append(f"XML recusado {n}: DOCTYPE/ENTITY proibido")

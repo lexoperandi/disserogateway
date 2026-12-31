@@ -73,6 +73,7 @@
 
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -543,6 +544,7 @@ def _sensibilidade_do_estado(estado, conferencia):
     remotas = planejar_turma.ROTAS_REMOTAS
     politica = estado.get("politica_dados", "hibrida")
     novos, avisos, sem_declaracao = [], [], []
+    homonimos = planejar_turma._casados_por_nome(declarados, documentos)
     for doc in documentos:
         if not isinstance(doc, dict):
             novos.append(doc)
@@ -552,7 +554,19 @@ def _sensibilidade_do_estado(estado, conferencia):
         rotulo = doc_id or arquivo or "(sem doc_id)"
         declarado, _como = planejar_turma._declaracao_de(declarados, doc_id, arquivo)
         copia = dict(doc)
-        if declarado is None:
+        if declarado is not None and not planejar_turma._declaracao_vale_inteira(
+                declarado, _como, str(doc.get("sha256_arquivo") or "")):
+
+
+            sem_declaracao.append(rotulo)
+
+
+            colisao = planejar_turma._colisao_por_nome(
+                declarado, _como, str(doc.get("sha256_arquivo") or ""),
+                homonimos.get(id(declarado), 0))
+            if colisao:
+                copia["colisao_de_nome"] = colisao
+        elif declarado is None:
             sem_declaracao.append(rotulo)
         else:
             sensibilidade = declarado.get("sensibilidade")
@@ -871,6 +885,83 @@ def cmd_init(args):
     return _out("inicializado", estado, motivos, 0, caminho=destino, painel=painel)
 
 
+def _sha256_do_arquivo_no_caso(pasta, ident):
+    'sha256 do arquivo `ident` quando ele e um arquivo DENTRO da pasta do caso; senao None.'
+
+
+
+    try:
+        raiz = os.path.realpath(pasta)
+        alvo = os.path.realpath(os.path.join(raiz, ident))
+        if os.path.isabs(ident) or os.path.commonpath([raiz, alvo]) != raiz or not os.path.isfile(alvo):
+            return None
+        soma = hashlib.sha256()
+        with open(alvo, "rb") as fh:
+            for bloco in iter(lambda: fh.read(1024 * 1024), b""):
+                soma.update(bloco)
+        return soma.hexdigest()
+    except (OSError, ValueError):
+        return None
+
+
+def _vinculo_de_conteudo(args, destino, anterior):
+    '`(sha256 | None, avisos)` da declaracao feita pelo NOME do arquivo (Aikido 1413717294).'
+
+
+
+
+
+
+    pasta = pasta_do_caso(destino)
+    explicito = _str(getattr(args, "conferencia", None))
+    documentos = []
+    if planejar_turma is not None:
+        if explicito:
+            inventario = _ler_json(args.conferencia, "CONFERENCIA")
+        else:
+            try:
+                with open(os.path.join(pasta, "CONFERENCIA.json"), encoding="utf-8") as fh:
+                    inventario = json.load(fh)
+            except (OSError, ValueError):
+                inventario = None
+        lista = inventario.get("documentos") if isinstance(inventario, dict) else None
+        documentos = [d for d in lista if isinstance(d, dict)] if isinstance(lista, list) else []
+    alivia = args.sensibilidade != "sigiloso"
+    casados = {}
+    if documentos:
+        indice = planejar_turma._indexar_declarados([{"id": args.id}])
+        for d in documentos:
+            doc_id = str(d.get("doc_id") or "").strip()
+            arquivo = d.get("arquivo") if isinstance(d.get("arquivo"), str) else ""
+            _achado, como = planejar_turma._declaracao_de(indice, doc_id, arquivo)
+            if como == "id":
+                return None, []
+            if como and _str(d.get("sha256_arquivo")):
+                casados[d["sha256_arquivo"].strip().casefold()] = doc_id or arquivo
+    if len(casados) == 1:
+        return next(iter(casados)), []
+    if len(casados) > 1:
+        return None, ([
+            "nome_de_arquivo_ambiguo: %d documentos do inventario tem esse nome de arquivo (%s). A "
+            "declaracao por nome nao classifica nenhum deles e, no plano, a rota remota de todos "
+            "cai para `local`. Declare cada um pelo id: `squad.py documento --id <doc_id> "
+            "--sensibilidade ... --rota ...`. %s"
+            % (len(casados), ", ".join(sorted(casados.values())), FRASE_MARCADOR)]
+            if alivia else [])
+    do_arquivo = _sha256_do_arquivo_no_caso(pasta, args.id)
+    if do_arquivo:
+        return do_arquivo, []
+    antigo = (anterior or {}).get("sha256")
+    if _str(antigo):
+        return antigo.strip(), []
+    return None, ([
+        "sem_vinculo_de_conteudo: a declaracao foi gravada, mas %r nao e um id do inventario do "
+        "caso nem um arquivo encontrado nele, e declaracao por nome que alivia a sensibilidade so "
+        "classifica o documento cujo conteudo ela identifica. Repita este comando depois da "
+        "ingestao (com `--conferencia <CONFERENCIA.json>` se o inventario nao estiver na pasta "
+        "do caso) ou declare pelo id do documento. %s" % (args.id, FRASE_MARCADOR)] if alivia else [])
+
+
 def cmd_documento(args):
     destino = caminho_estado(args)
     estado = _carregar_estado(destino)
@@ -891,6 +982,9 @@ def cmd_documento(args):
     doc = {"id": args.id, "sensibilidade": args.sensibilidade, "rota": args.rota,
            "autorizado_remoto": bool(args.autorizado_remoto),
            "retencao": args.retencao, "registrado_em": _agora()}
+    vinculo, avisos_vinculo = _vinculo_de_conteudo(args, destino, anterior)
+    if vinculo:
+        doc["sha256"] = vinculo
     candidato = dict(estado)
     candidato["documentos"] = [d for d in estado["documentos"] if d.get("id") != args.id] + [doc]
 
@@ -903,7 +997,7 @@ def cmd_documento(args):
 
 
 
-    avisos = _carimbar_plano_velho(estado, args.id, anterior, args.sensibilidade)
+    avisos = _carimbar_plano_velho(estado, args.id, anterior, args.sensibilidade) + avisos_vinculo
     _gravar(destino, estado)
     _gravar_painel(estado, caminho_painel(args, destino))
     return _out("documento_registrado", estado, avisos, 0)
@@ -1254,6 +1348,9 @@ def main(argv=None):
     doc.add_argument("--retencao", default="nao_declarada")
     doc.add_argument("--reclassificar", action="store_true",
                      help="autoriza REBAIXAR a sensibilidade ja registrada")
+    doc.add_argument("--conferencia", default=None,
+                     help="CONFERENCIA.json do caso, para vincular ao conteudo a declaracao feita "
+                          "pelo nome do arquivo (padrao: o que esta ao lado do estado)")
     doc.add_argument("--saida", default=None)
 
     iniciar = _comum(subs.add_parser("iniciar"))

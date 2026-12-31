@@ -320,13 +320,28 @@ def texto_do_document_xml(xml):
                      for p in re.findall(r"<w:p[ >].*?</w:p>", xml or "", re.S))
 
 
+
+
+TETO_PARTE_DOCX = 32 * 1024 * 1024
+
+
+def _ler_parte_docx(z, nome, teto=TETO_PARTE_DOCX):
+    """Os bytes da parte `nome` do zip aberto, lidos só até o teto; acima dele, ValueError."""
+    with z.open(nome) as fh:
+        dados = fh.read(teto + 1)
+    if len(dados) > teto:
+        raise ValueError(f"o .docx não se lê (a parte {nome} passa do teto de "
+                         f"{teto // (1024 * 1024)} MiB descomprimidos)")
+    return dados
+
+
 def texto_da_peca(caminho):
     """O texto da peça: .md/.txt como UTF-8; .docx pelo corpo. Levanta OSError ou ValueError."""
     if str(caminho).lower().endswith(".docx"):
         import zipfile
         try:
             with zipfile.ZipFile(caminho) as z:
-                return texto_do_document_xml(z.read("word/document.xml").decode("utf-8"))
+                return texto_do_document_xml(_ler_parte_docx(z, "word/document.xml").decode("utf-8"))
         except (zipfile.BadZipFile, KeyError) as e:
             raise ValueError(f"o .docx não se lê ({type(e).__name__})")
     with open(caminho, encoding="utf-8") as fh:
@@ -925,7 +940,7 @@ def origem_da_relacao(docx_path):
     import zipfile
     try:
         with zipfile.ZipFile(docx_path) as z:
-            xml = z.read("docProps/core.xml").decode("utf-8", "replace")
+            xml = _ler_parte_docx(z, "docProps/core.xml").decode("utf-8", "replace")
     except Exception:
         return None
     m = re.search(re.escape(MARCA_RELACAO) + r"([0-9a-f]{64})", xml)

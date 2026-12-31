@@ -824,6 +824,8 @@ def montar_fonte(usados, caso="", estrategia=None):
 
 
 MARCA_RELACAO = "relacao-precedentes:sha256="
+_TETO_MEMBRO_DOCX = 32 * 1024 * 1024
+_TETO_PACOTE_DOCX = 4 * _TETO_MEMBRO_DOCX
 
 
 def sha256_arquivo(caminho):
@@ -839,8 +841,21 @@ def carimbar_origem(docx, sha, lacunas_marca=""):
 
 
     marca = MARCA_RELACAO + sha + (f"; {lacunas_marca}" if lacunas_marca else "")
+
+
+
+    itens, total = [], 0
     with zipfile.ZipFile(docx) as z:
-        itens = [(i, z.read(i.filename)) for i in z.infolist()]
+        for i in z.infolist():
+            with z.open(i) as parte:
+                dados = parte.read(_TETO_MEMBRO_DOCX + 1)
+            total += len(dados)
+            if len(dados) > _TETO_MEMBRO_DOCX or total > _TETO_PACOTE_DOCX:
+                raise ValueError(
+                    f"o .docx passa do teto descomprimido ({_TETO_MEMBRO_DOCX // (1024 * 1024)} "
+                    f"MiB por parte, {_TETO_PACOTE_DOCX // (1024 * 1024)} MiB no total): a Relação "
+                    f"não foi carimbada")
+            itens.append((i, dados))
     saida = []
     for info, dados in itens:
         if info.filename == "docProps/core.xml":

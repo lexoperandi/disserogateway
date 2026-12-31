@@ -6,18 +6,18 @@ const CAD = [
  { id:'conformidade', nome:'Des. Vogal — Conformidade', curto:'CONFORMIDADE',  cor:'#a3793b', luz:'#c49a5c', x: 740 }
 ];
 const PASSOS = [['distribuicao','Distribuição'],['debate','Debate'],['votacao','Votação'],['apreciacao','Proclamação'],['fim','Decisão']];
-/* Busca do estado no Cowork quando o painel não traz o caminho: o arquivo mais novo de
-  /sessions/<sessão>/mnt (CONSELHO_STATUS.json ou CONSELHO_STATUS_<cap>.json). O `ls -t` só roda se o
-  find achou algo: sem argumento ele listaria a pasta corrente, e o painel exibiria um JSON
-  qualquer como se fosse a sessão. */
-const POLL = 'l=$(find /sessions/*/mnt -maxdepth 3 \\( -name CONSELHO_STATUS.json -o -name "CONSELHO_STATUS_*.json" \\) 2>/dev/null); f=; ' +
- 'if [ -n "$l" ]; then set -f; IFS=\'\n\'; f=$(ls -t $l 2>/dev/null | head -1); fi; ' +
- 'if [ -n "$f" ]; then cat "$f"; else echo NOFILE; fi';
+/* O painel só relê o arquivo EXATO do estado (STATE_PATH). Não há busca: procurar o status mais
+  novo nas montagens da VM trazia o de outra sessão ou de outro caso (e seguia atalho para fora
+  delas). Sem o caminho, o painel não se atualiza sozinho e o diz. */
 const BOOT = /*ESTADO_INLINE*/ null; // modo inline: substituir 'null' pelo JSON do estado
 const STATE_PATH = /*STATE_PATH*/ null; // caminho EXATO do estado: o painel_fragmento.py o injeta junto com o BOOT
-/* aspas simples do sh: o caminho vai ao `cat` como um argumento só, com espaço ou aspas dentro */
+/* aspas simples do sh: o caminho vai ao `cat` como um argumento só, com espaço ou aspas dentro.
+  Atalho (symlink) no lugar do estado, OU em qualquer pasta do caminho, não se lê: o painel
+  mostraria o arquivo para onde ele aponta (a pasta do caso trocada por um atalho para a de outra
+  sessão). O caminho injetado já vem resolvido (painel_fragmento.py), então atalho nele é troca
+  posterior. */
 function shq(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'"; }
-const POLL_EXATO = STATE_PATH ? 'f=' + shq(STATE_PATH) + '; if [ -f "$f" ]; then cat "$f"; else echo NOFILE; fi' : null;
+const POLL_EXATO = STATE_PATH ? 'f=' + shq(STATE_PATH) + '; p=$f; while :; do if [ -L "$p" ]; then f=; break; fi; n=$(dirname "$p"); if [ "$n" = "$p" ] || [ "$n" = . ]; then break; fi; p=$n; done; if [ -n "$f" ] && [ -f "$f" ]; then cat "$f"; else echo NOFILE; fi' : null;
 /* `online` = conexão VIVA, que só o poll do Cowork estabelece. Estado embutido é INSTANTÂNEO: um
   arquivo aberto dias depois não se declara "ao vivo". */
 let estado = BOOT, tick = 0, online = false;
@@ -612,13 +612,13 @@ function render() {
 }
 // Auto-refresh AO VIVO: só existe no Cowork (bridge window.cowork), e roda também com o estado
 // embutido que traz o caminho (STATE_PATH): o instantâneo aparece na hora e o poll o substitui
-// por ESSE arquivo. Sem estado nenhum, procura o mais novo em /sessions. Sem o bridge, poll()
-// NUNCA lança nem fica "conectando…" pra sempre: cai no último salvo.
+// por ESSE arquivo. Sem o caminho exato não há poll (nada de busca entre sessões). Sem o bridge,
+// poll() NUNCA lança nem fica "conectando…" pra sempre: cai no último salvo.
 const TEM_COWORK = typeof window !== 'undefined' && !!window.cowork && typeof window.cowork.callMcpTool === 'function';
 async function poll() {
- if (!TEM_COWORK) { online = false; render(); return; }
+ if (!TEM_COWORK || !POLL_EXATO) { online = false; render(); return; }
  try {
-  const r = await window.cowork.callMcpTool('mcp__workspace__bash', { command: POLL_EXATO || POLL, timeout_ms: 20000 });
+  const r = await window.cowork.callMcpTool('mcp__workspace__bash', { command: POLL_EXATO, timeout_ms: 20000 });
   let txt = (r && r.content || []).map(c => c.text || '').join('').trim();
   if (r && r.isError) throw new Error(txt);
   // "ao vivo" só com estado LIDO agora: arquivo ausente deixa o último instantâneo, sem pulso
@@ -643,10 +643,10 @@ if (typeof window !== 'undefined' && window.addEventListener) {
 }
 // BOOT (inline) → renderiza o estado injetado na hora; sem estado, o estado-vazio HONESTO.
 // Rodapé: "ao vivo" só onde o auto-refresh roda (bridge do Cowork); fora dele fica o do HTML,
-// retrato do último estado registrado (regimento §3). Com estado embutido, só pelo caminho EXATO
-// (a busca traria o caso mais novo da VM, que pode ser outro), e nunca no painel publicado: o
+// retrato do último estado registrado (regimento §3). Só pelo caminho EXATO, com ou sem estado
+// embutido (uma busca traria o caso mais novo da VM, que pode ser outro), e nunca no publicado: o
 // poll trocava o pseudonimizado pelo estado cru do caso (medido).
-const AUTO_REFRESH = TEM_COWORK && (!BOOT || !!STATE_PATH) && !(BOOT && BOOT.publicado_pseudonimizado);
+const AUTO_REFRESH = TEM_COWORK && !!STATE_PATH && !(BOOT && BOOT.publicado_pseudonimizado);
 if (AUTO_REFRESH) {
  document.getElementById('foot').textContent = 'Acompanhamento ao vivo: durante a sessão de julgamento, a turma publica cada evento (argumento, voto, proclamação, decisão) e este plenário se atualiza a cada 5 segundos. Fora de sessão, permanece o último estado registrado. A aprovação da turma (por maioria) atesta o cumprimento do padrão do escritório — o relator preside, vota e pode ficar vencido. A decisão de protocolar é sempre do advogado.';
 }

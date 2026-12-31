@@ -241,6 +241,10 @@ def prazo(pasta, st, hoje):
         a_conferir.append("feriados do estado e do município não informados")
     if atual.get("vencimento_a_conferir"):
         a_conferir.append("se o processo estiver em tribunal superior, o vencimento pode ser mais tarde")
+
+    if atual.get("vencimento_fora_do_judicial"):
+        a_conferir.insert(0, "a data acima só vale para processo judicial; prazo administrativo ou de cartório pode "
+                             f"vencer já em {_br(atual['vencimento_fora_do_judicial'])}")
     return {
         "marcos": _marcos_da_ciencia(reg),
         "termo_inicial": atual.get("termo_inicial"),

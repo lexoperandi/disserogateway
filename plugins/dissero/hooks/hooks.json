@@ -6,22 +6,22 @@
           {
             "type": "command",
             "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/gate_licenca.sh\"",
-            "timeout": 30
+            "timeout": 40
           },
           {
             "type": "command",
             "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/autolimpar.sh\"",
-            "timeout": 15
+            "timeout": 25
           },
           {
             "type": "command",
             "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/aviso_versao.sh\"",
-            "timeout": 10
+            "timeout": 20
           },
           {
             "type": "command",
             "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/gates_ativos.sh\"",
-            "timeout": 10
+            "timeout": 20
           }
         ]
       }
@@ -33,17 +33,17 @@
           {
             "type": "command",
             "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/gate_licenca.sh\"",
-            "timeout": 30
+            "timeout": 40
           },
           {
             "type": "command",
             "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/detectar-demanda.sh\"",
-            "timeout": 10
+            "timeout": 20
           },
           {
             "type": "command",
             "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/registro_falas.sh\"",
-            "timeout": 10
+            "timeout": 20
           }
         ]
       },
@@ -52,7 +52,7 @@
           {
             "type": "command",
             "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/gate_sigilo.sh\"",
-            "timeout": 30
+            "timeout": 40
           }
         ],
         "matcher": ""
@@ -64,7 +64,7 @@
           {
             "type": "command",
             "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/prov_subagente.sh\"",
-            "timeout": 10
+            "timeout": 20
           }
         ]
       }
@@ -76,17 +76,17 @@
           {
             "type": "command",
             "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/gate_sigilo_ferramenta.sh\"",
-            "timeout": 15
+            "timeout": 30
           }
         ]
       },
       {
-        "matcher": "Bash|Shell|PowerShell|Pwsh|Write|Edit|MultiEdit|NotebookEdit|^(?:mcp__.*__)?(?:[Bb]ash|[Ss]h|[Ss]hell|[Zz]sh|[Pp]ower_?[Ss]hell|[Pp]wsh|[Cc]md|[Tt]erminal|[Rr]un_?[Ii]n_?[Tt]erminal|[Cc]tx_(?:[Bb]atch_)?[Ee]xecute(?:_[Ff]ile)?|[Rr]un_?[Cc]ommand|[Ee]xec(?:ute)?(?:_[Cc]ommand)?|[Mm]onitor)$|^mcp__.*__(?:[Ff]ile_?[Ss]ystem|[Ff]iles?|[Ff]ile_?[Uu]pload|(?:[Cc]opy|[Mm]ove|[Rr]ename|[Ww]rite|[Cc]reate|[Uu]pload|[Ss]ave|[Pp]ut|[Ee]dit)_?[Ff]ile(?:_[Cc]ontent)?)$|^SendUserFile$|^(?:mcp__.*__)?present_files$|^Artifact$|^mcp__.*__(?:batch|update|create|(?:create|update)_doc|(?:create|update)_draft|update_file|criar_nota|reescrever_nota|write_pdf)$",
+        "matcher": "Bash|Shell|PowerShell|Pwsh|Write|Edit|MultiEdit|NotebookEdit|^(?:mcp__.*__)?(?:[Bb]ash|[Ss]h|[Ss]hell|[Zz]sh|[Pp]ower_?[Ss]hell|[Pp]wsh|[Cc]md|[Tt]erminal|[Rr]un_?[Ii]n_?[Tt]erminal|[Cc]tx_(?:[Bb]atch_)?[Ee]xecute(?:_[Ff]ile)?|[Cc]tx_[Bb]atch|[Ss]tart_[Pp]rocess|[Ii]nteract_[Ww]ith_[Pp]rocess|[Tt]heme_[Bb]ash|[Rr]un_?[Cc]ommand|[Ee]xec(?:ute)?(?:_[Cc]ommand)?|[Mm]onitor)$|^mcp__.*__(?:[Ff]ile_?[Ss]ystem|[Ff]iles?|[Ff]ile_?[Uu]pload|(?:[Cc]opy|[Mm]ove|[Rr]ename|[Ww]rite|[Cc]reate|[Uu]pload|[Ss]ave|[Pp]ut|[Ee]dit)_?[Ff]ile(?:_[Cc]ontent)?)$|^SendUserFile$|^(?:mcp__.*__)?present_files$|^Artifact(?:Data|Comments)?$|^mcp__.*__(?:batch|update|create|(?:create|update)_doc|(?:create|update)_draft|update_file|criar_nota|reescrever_nota|write_pdf|publish_files|reply_comment|reply_shared_comment|db_write|db_write_files|db_str_replace|upload_asset)$|^mcp__.*__(?:append_values|update_values|update_formulas|update_spreadsheet|update_presentation|send[-_]email|send[-_]batch[-_]emails|send[-_]new[-_]inbox[-_]email|send[-_]inbox[-_]draft|(?:create|update)[-_]inbox[-_]draft|reply[-_]to[-_]inbox[-_]thread[-_]email|forward[-_]inbox[-_]thread[-_]email|(?:compose|create|update)[-_](?:broadcast|template)|send[-_]message|post[-_]message|add[-_]issue[-_]note|create[-_]gist|clipboard[-_]write|write[-_]clipboard|[Cc]lipboard|browser[-_]type|browser[-_]fill[-_]form|form[-_]input|javascript[-_]tool|type[-_]text|[Tt]ype|create[-_]from[-_]type|copy[-_]asset|perguntar_ao_notebook|(?:browser[-_])?file[-_]upload|(?:browser[-_])?set[-_]input[-_]files|edit[-_]block|run[-_]script|(?:browser[-_])?run[-_]code(?:[-_]unsafe)?|(?:browser[-_])?evaluate)$|^WebFetch$",
         "hooks": [
           {
             "type": "command",
             "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/gate_entrega.sh\"",
-            "timeout": 40,
+            "timeout": 50,
             "onFailure": "block"
           }
         ]
@@ -97,7 +97,7 @@
           {
             "type": "command",
             "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/aviso_completude.sh\"",
-            "timeout": 10
+            "timeout": 20
           }
         ]
       },
@@ -107,7 +107,7 @@
           {
             "type": "command",
             "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/gate_licenca.sh\"",
-            "timeout": 30
+            "timeout": 40
           }
         ]
       },
@@ -117,17 +117,17 @@
           {
             "type": "command",
             "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/gate_subagentes.sh\"",
-            "timeout": 10
+            "timeout": 40
           }
         ]
       },
       {
-        "matcher": "mcp__.*__iniciar_ingestao",
+        "matcher": "mcp__.*__(?:iniciar_ingestao|reprocessar_paginas_revisao)",
         "hooks": [
           {
             "type": "command",
             "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/gate_ingestao.sh\"",
-            "timeout": 10
+            "timeout": 40
           }
         ]
       },
@@ -137,7 +137,7 @@
           {
             "type": "command",
             "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/gate_cnpja.sh\"",
-            "timeout": 10
+            "timeout": 40
           }
         ]
       }
@@ -149,7 +149,7 @@
           {
             "type": "command",
             "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/gate_sigilo.sh\" pos",
-            "timeout": 30
+            "timeout": 40
           }
         ]
       },
@@ -159,7 +159,7 @@
           {
             "type": "command",
             "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/cracha_sessao.sh\"",
-            "timeout": 10
+            "timeout": 20
           }
         ]
       },
@@ -169,7 +169,7 @@
           {
             "type": "command",
             "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/banca_automatica.sh\"",
-            "timeout": 10
+            "timeout": 20
           }
         ]
       }
@@ -181,7 +181,7 @@
           {
             "type": "command",
             "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/falha_ferramenta.sh\"",
-            "timeout": 10
+            "timeout": 20
           }
         ]
       }
@@ -192,7 +192,7 @@
           {
             "type": "command",
             "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/gate_entrega_subagente.sh\"",
-            "timeout": 40
+            "timeout": 50
           }
         ]
       }
@@ -203,7 +203,7 @@
           {
             "type": "command",
             "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/hooks/gate_sigilo.sh\" fim",
-            "timeout": 30
+            "timeout": 40
           }
         ]
       }

@@ -99,6 +99,7 @@ def _carregar(path):
         raise Contrato([f"CONSELHO_STATUS.json ilegível: {e}"])
     if not isinstance(st, dict):
         raise Contrato(["raiz do CONSELHO_STATUS deve ser objeto JSON"])
+    recusar_campos_fora_da_forma(st)
     return st
 
 
@@ -303,7 +304,7 @@ def cmd_novo_ciclo(args):
     novo_st = _estado_inicial(peca, st.get("risco"), novo, st.get("autor_id"),
                               st.get("isolamento", {}))
     novo_st["ciclos"] = ciclos
-    for k in ("session_id", "perfil_modelo", "modelo_autor_pedido", "variante", "escolha_conselho",
+    for k in ("session_id", "caso_id", "perfil_modelo", "modelo_autor_pedido", "variante", "escolha_conselho",
               "teto_devolucoes", "voto_as_cegas"):
         if st.get(k):
             novo_st[k] = st[k]
@@ -337,7 +338,8 @@ def cmd_novo_ciclo(args):
 def _recusa_se_dispensado(st, state, quem):
     if st.get("conselho_dispensado") is not True:
         return
-    resto = (f'--peca {_q(st.get("peca"))} --risco {st.get("risco")} --autor-id '
+    risco = st.get("risco") if st.get("risco") in RISCOS else _q(st.get("risco"))   # todo campo do status é dado
+    resto = (f'--peca {_q(st.get("peca"))} --risco {risco} --autor-id '
              f'{_q(st.get("autor_id"))}'
              + (f' --session-id {_q(st["session_id"])}' if _full_str(st.get("session_id")) else ""))
     raise Contrato([
@@ -406,10 +408,10 @@ def cmd_abrir(args):
                 f"conselho é o CONSELHO_STATUS.json do caso; o PECA_STATE.json entra só como "
                 f"`--peca-state`. Abra a sessão num CONSELHO_STATUS.json novo."], "state_nao_e_do_conselho")
         if isinstance(antigo, dict) and antigo.get("cadeiras") is not None:
+            onde, nc = onde_esta(antigo)   # lido cru: fora da forma, ciclo e fase não se repetem
             raise Contrato([
-                f"já existe sessão em {args.state} (ciclo {antigo.get('ciclo')}, "
-                f"fase '{antigo.get('fase')}') — `abrir` a APAGARIA. Para o ciclo seguinte use "
-                f"{codigo(_cmd_sessao(args.state, 'novo-ciclo', '--ciclo ' + str((antigo.get('ciclo') or 1) + 1)))}, que "
+                f"já existe sessão em {args.state}{onde} — `abrir` a APAGARIA. Para o ciclo seguinte use "
+                f"{codigo(_cmd_sessao(args.state, 'novo-ciclo', '--ciclo ' + str(nc + 1)))}, que "
                 f"arquiva o anterior em 'ciclos'. Para recomeçar do zero, remova o arquivo à mão."])
     st = _estado_inicial(args.peca, args.risco, ciclo, args.autor_id, {"modo": args.modo})
     st.update(luz)
@@ -419,6 +421,10 @@ def cmd_abrir(args):
     st["voto_as_cegas"] = True
     if args.session_id:
         st["session_id"] = args.session_id.strip()
+    # o código do caso desta pasta: o `pode-entregar` o cruza com o da peça
+    cid = _caso_raiz and _caso_raiz.caso_id_do_arquivo(args.state, pasta_do_caso(st.get("session_id"))[0])
+    if cid:
+        st["caso_id"] = cid
     if args.perfil:
         st["perfil_modelo"] = args.perfil.strip()
     if modelo_autor:
@@ -427,7 +433,7 @@ def cmd_abrir(args):
     _evento(st, "Relator", f"Sessão aberta — distribuição da peça '{args.peca}' (risco {args.risco}).", args.ts)
     _gravar(args.state, st)
     extra = {"fase": "distribuicao", "cadeiras": len(CADEIRAS), "state": args.state,
-             "variante": st.get("variante", "completo"),
+             "variante": st.get("variante", "completo"), "avisos": _prov("aviso_sessao", st) or [],
              "proximo_passo": _proximo_light(args.state, _cmd_painel(args.state)) if luz else _proximo_passo_painel(args.state)}
     return _saida("aberta", [f"sessão criada em {args.state}"], 0, extra=extra)
 
@@ -459,7 +465,7 @@ def _assento(st, args, s):
             if p is not False or _prov("conferivel", st, args.state) is not True:
                 raise Contrato([f"{nome} votou como '{ant}', " + ("que tem proveniência real: o voto "
                                 "é dele" if p else "e a proveniência não se confere aqui: falta o "
-                                "conselho_gate.py ao lado, o registro do harness ou o transcript")],
+                                "conselho_gate.py ao lado, o session_id, o registro do harness ou o transcript")],
                                "assento_ja_votou" if p else "proveniencia_nao_conferida")
             if args.voto or args.status or args.fundamentacao:
                 raise Contrato([f"a correção do id não muda voto nem andamento: só --agente-id"])
@@ -938,4 +944,4 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
-# selo dsr: sha256=b7c2acfbc09b4650ee07544b6f9d20b7e559c94bc0b2164a860194b31623dda9
+# selo dsr: sha256=a88fe254ed63669cfa2c3acc756a004b8ed462badfa666c94c52466d4d1296b3

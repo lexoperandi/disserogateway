@@ -13,14 +13,12 @@ const MAND = [
 const PASSOS = [['abertura','Abertura'],['merito','Mérito'],['coerencia','Coerência'],['escrita','Escrita'],
  ['conformidade','Conformidade'],['sintese','Síntese'],['fim','Decisão']];
 const FAIXA = 'REVISÃO LIGHT — revisão por um único revisor em série, não é deliberação colegiada';
-/* Mesma busca do plenário no Cowork (painel-conselho.js): o arquivo mais novo de /sessions/<sessão>/mnt. */
-const POLL = 'l=$(find /sessions/*/mnt -maxdepth 3 \\( -name CONSELHO_STATUS.json -o -name "CONSELHO_STATUS_*.json" \\) 2>/dev/null); f=; ' +
- 'if [ -n "$l" ]; then set -f; IFS=\'\n\'; f=$(ls -t $l 2>/dev/null | head -1); fi; ' +
- 'if [ -n "$f" ]; then cat "$f"; else echo NOFILE; fi';
+/* Como no plenário (painel-conselho.js): só o arquivo EXATO do estado (STATE_PATH), sem busca
+  entre sessões e sem ler atalho (symlink). */
 const BOOT = /*ESTADO_INLINE*/ null; // modo inline: substituir 'null' pelo JSON do estado
 const STATE_PATH = /*STATE_PATH*/ null; // caminho EXATO do estado: o painel_fragmento.py o injeta junto com o BOOT
 function shq(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'"; }
-const POLL_EXATO = STATE_PATH ? 'f=' + shq(STATE_PATH) + '; if [ -f "$f" ]; then cat "$f"; else echo NOFILE; fi' : null;
+const POLL_EXATO = STATE_PATH ? 'f=' + shq(STATE_PATH) + '; p=$f; while :; do if [ -L "$p" ]; then f=; break; fi; n=$(dirname "$p"); if [ "$n" = "$p" ] || [ "$n" = . ]; then break; fi; p=$n; done; if [ -n "$f" ] && [ -f "$f" ]; then cat "$f"; else echo NOFILE; fi' : null;
 let estado = BOOT, online = false;
 
 /* ESCAPE, como no plenário: todo valor do estado que entra em innerHTML passa por esc() (o texto do
@@ -194,9 +192,9 @@ function render() {
 }
 const TEM_COWORK = typeof window !== 'undefined' && !!window.cowork && typeof window.cowork.callMcpTool === 'function';
 async function poll() {
- if (!TEM_COWORK) { online = false; render(); return; }
+ if (!TEM_COWORK || !POLL_EXATO) { online = false; render(); return; }
  try {
-  const r = await window.cowork.callMcpTool('mcp__workspace__bash', { command: POLL_EXATO || POLL, timeout_ms: 20000 });
+  const r = await window.cowork.callMcpTool('mcp__workspace__bash', { command: POLL_EXATO, timeout_ms: 20000 });
   const t = (r && r.content || []).map(c => c.text || '').join('').trim();
   if (r && r.isError) throw new Error(t);
   online = false;
@@ -212,7 +210,7 @@ async function poll() {
  render();
 }
 const RODAPE = 'REVISÃO LIGHT: um único revisor percorre em série os quatro mandatos (Mérito, Coerência, Escrita, Conformidade) e fecha com a síntese do relator; qualquer devolução devolve a peça. Não é deliberação colegiada. A decisão de protocolar é sempre do advogado.';
-const AUTO_REFRESH = TEM_COWORK && (!BOOT || !!STATE_PATH) && !(BOOT && BOOT.publicado_pseudonimizado);
+const AUTO_REFRESH = TEM_COWORK && !!STATE_PATH && !(BOOT && BOOT.publicado_pseudonimizado);
 document.getElementById('foot').textContent = (AUTO_REFRESH
  ? 'Acompanhamento ao vivo: este painel se atualiza a cada 5 segundos durante a revisão. '
  : 'Retrato do último estado registrado: este painel mostra a revisão como estava quando foi gerado e não se atualiza sozinho. ') + RODAPE;

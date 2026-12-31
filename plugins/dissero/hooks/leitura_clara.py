@@ -1448,9 +1448,9 @@ def _do_powershell(c):
     c = re.sub(r"(?i)foreach\s*\(\s*\$(\w+)\s+in\s+", r"for \1 in ", c)
 
     c = re.sub(r"(?i)(?<!\bif)(?<!\bwhile)(?<!\bswitch)(?<!\belseif)(?<!\bforeach)(?<!\bfor)(?<!\buntil)(?<=[\w\"'=/.*)])(\s+|(?<==))\((?!\s*\))", r"\1$(", c).replace("\x12", "(")
-    c = re.sub(r"(?m)(^|[;{(\n]\s*)\$(\w+)\s*[+]?=(?!=)\s*(?=[\w(]*[A-Za-z]+-[A-Za-z]|\(?(?:gci|ls|dir|gi|gc|cat)\s|(?:for|if|while|switch|try)\b)", r"\1\2=%s ; " % _PENDENTE, c)
+    c = re.sub(r"(?m)(^|[;{(\n][^\S\n]*)\$(\w+)\s*[+]?=(?!=)\s*(?=[\w(]*[A-Za-z]+-[A-Za-z]|\(?(?:gci|ls|dir|gi|gc|cat)\s|(?:for|if|while|switch|try)\b)", r"\1\2=%s ; " % _PENDENTE, c)
     c = re.sub(r"\$env:(\w+)", r"$\1", c)
-    c = re.sub(r"(?m)(^|[;{(\n]\s*)\$(\w+)\s*[+]?=(?!=)\s*", r"\1\2=", c)
+    c = re.sub(r"(?m)(^|[;{(\n][^\S\n]*)\$(\w+)\s*[+]?=(?!=)\s*", r"\1\2=", c)
     c = re.sub(r"\$\{(\w+)\}", r"$\1", c)
 
     return c.replace("{", " |& ").replace("}", " ; "), [x for _, x in corpos]
@@ -1542,7 +1542,10 @@ def _a_parte_da_busca(c, palavras):
 
 
 
-_ABRE_O_SCRIPT = re.compile(r"(?is)\A(?:\s|<#.*?#>|#[^\n]*(?:\n|\Z))*(?:using\s|(?:\[[^\]\n]*\]\s*)*param\s*\(|(?:begin|process|end|clean|dynamicparam)\s*\{)")
+
+
+_VAO_PS = r"(?:\s|<#(?:(?!#>).)*#>|#[^\n]*(?:\n|\Z))*"
+_ABRE_O_SCRIPT = re.compile(r"(?is)\A" + _VAO_PS + r"(?:using\s|(?:\[[^\]]*\]" + _VAO_PS + r")*param" + _VAO_PS + r"\(|(?:begin|process|end|clean|dynamicparam)" + _VAO_PS + r"\{)")
 
 
 def pode_tirar_a_copia(c, ps=False):

@@ -1,4 +1,9 @@
 #!/bin/bash
+# ORÇAMENTO, em segundos, contado daqui (25/12/2026; ver _dsr_resta em _escopo_rapido.sh), abaixo dos 25 s do hooks.json: hook
+# que passa do limite é cancelado. Estourado, vale o mesmo que sem Python.
+SECONDS=0; _ORC=16; _ORCP=$$
+# Sem o _escopo_rapido.sh ao lado (cópia parcial), roda sem prazo, como antes.
+_ESTOUROU=""; _dsr_lim() { "$@"; }; _dsr_estourou() { return 1; }; _dsr_resta() { _RESTA=9999; }
 export PYTHONUTF8=1
 # SessionStart: poda de órfãos e auto-cura de versão do plugin (ver autolimpar.py). Nunca
 # interrompe a sessão. Repassa o STDOUT do .py (aviso em additionalContext, quando houver) e
@@ -19,7 +24,7 @@ unset PYTHONPATH PYTHONHOME PYTHONSTARTUP PYTHONINSPECT PYTHONUSERBASE LD_PRELOA
 IFS= read -r -d '' EV || :
 _VG=()
 _ER="${BASH_SOURCE[0]%/*}/_escopo_rapido.sh"
-if [ -f "$_ER" ]; then . "$_ER"; _dsr_escopo "$EV"; [ -n "$_DENTRO" ] || _dsr_vigia; fi
+if [ -f "$_ER" ]; then . "$_ER"; _dsr_escopo "$EV"; fi
 _PYW() { _W=""; case "$1" in */*) _W="$1"; return ;; esac; local IFS=:; for _d in $PATH; do if [ -x "$_d/$1" ] || [ -x "$_d/$1.exe" ]; then _W="$_d/$1"; return; fi; done; }
 # Sonda com memória (16/11/2026): o interpretador que passou na sonda e o executável real dele
 # (sys.executable) ficam em ~/.dissero/python_ok; enquanto o atalho for o mesmo e o registro for mais
@@ -29,11 +34,13 @@ _PYW() { _W=""; case "$1" in */*) _W="$1"; return ;; esac; local IFS=:; for _d i
 # que fazia cada hook recompilar o próprio módulo a cada chamada (gate_entrega: 0,38 s contra 0,20 s).
 unset PYTHONDONTWRITEBYTECODE; export PYTHONPYCACHEPREFIX="${HOME:-/tmp}/.dissero/pycache"
 _PYOK="${HOME:-/tmp}/.dissero/python_ok"
-PY=""; for _v in 1 2; do for _c in python3 python "py -3" /opt/homebrew/bin/python3 /usr/local/bin/python3; do _PYW "${_c%% *}"; [ -n "$_W" ] || continue; case "$_W" in */WindowsApps/*) [ "$_v" = 2 ] || continue ;; *) [ "$_v" = 1 ] || continue ;; esac; _M=""; [ -f "$_PYOK" ] && { IFS= read -r _M < "$_PYOK" || :; }; _X="${_M##*|}"; if [ -n "$_PYOK" ] && [ "$_PYOK" -nt "$_W" ] && [ "${_M%|*}" = "$_c|$_W" ]; then case "$_X" in *" "*|"") PY="$_c" ;; *) if [ -x "$_X" ]; then PY="$_X"; else PY="$_c"; fi ;; esac; break 2; fi; $_c -c "import sys; sys.exit(sys.version_info < (3, 9))" </dev/null >/dev/null 2>&1 && { PY="$_c"; _X="$($_c -c "import sys; print(sys.executable)" </dev/null 2>/dev/null)"; _X="${_X%$'\r'}"; _X="${_X//\\/\/}"; case "$_X" in *" "*|"") ;; *) [ -x "$_X" ] && PY="$_X" ;; esac; [ -n "$_PYOK" ] && mkdir -p "${_PYOK%/*}" 2>/dev/null && printf '%s' "$_c|$_W|$_X" > "$_PYOK.$$" 2>/dev/null && mv -f "$_PYOK.$$" "$_PYOK" 2>/dev/null; break 2; }; done; done
+PY=""; for _v in 1 2; do for _c in python3 python "py -3" /opt/homebrew/bin/python3 /usr/local/bin/python3; do _PYW "${_c%% *}"; [ -n "$_W" ] || continue; case "$_W" in */WindowsApps/*) [ "$_v" = 2 ] || continue ;; *) [ "$_v" = 1 ] || continue ;; esac; _M=""; [ -f "$_PYOK" ] && { IFS= read -r _M < "$_PYOK" || :; }; _X="${_M##*|}"; if [ -n "$_PYOK" ] && [ "$_PYOK" -nt "$_W" ] && [ "${_M%|*}" = "$_c|$_W" ]; then case "$_X" in *" "*|"") PY="$_c" ;; *) if [ -f "$_X" ] && [ -x "$_X" ]; then PY="$_X"; else PY="$_c"; fi ;; esac; break 2; fi; _dsr_lim $_c -c "import sys; sys.exit(sys.version_info < (3, 9))" </dev/null >/dev/null 2>&1; _RS=$?; [ "$_RS" = 0 ] || { _dsr_estourou && _ESTOUROU=1; }; [ "$_RS" = 0 ] && { PY="$_c"; _X=""; _dsr_resta; IFS= read -r -d '' -n 4096 -t "$_RESTA" _X < <(_dsr_lim $_c -c "import sys; print(sys.executable)" </dev/null 2>/dev/null); _X="${_X%$'\n'}"; _X="${_X%$'\r'}"; _X="${_X//\\/\/}"; case "$_X" in *$'\n'*) _X="" ;; esac; case "${_X##*/}" in python*|Python*) ;; *) _X="" ;; esac; case "$_X" in *" "*|"") ;; *) [ -f "$_X" ] && [ -x "$_X" ] && PY="$_X" ;; esac; [ -n "$_X" ] && [ -n "$_PYOK" ] && mkdir -p "${_PYOK%/*}" 2>/dev/null && printf '%s' "$_c|$_W|$_X" > "$_PYOK.$$" 2>/dev/null && mv -f "$_PYOK.$$" "$_PYOK" 2>/dev/null; break 2; }; done; done
 if [ -n "$PY" ]; then
   # RAIZ em cascata: CLAUDE_PLUGIN_ROOT, CODEX_PLUGIN_ROOT, pai do wrapper.
   RAIZ="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-$(dirname "$(dirname "$0")")}}"
-  OUT="$("${_VG[@]}" $PY "$RAIZ/hooks/autolimpar.py" <<<"$EV" 2>/dev/null)"
-  [ -n "$OUT" ] && printf '%s\n' "$OUT"
+  # Direto na saída, sem «$(…)»: o neto de um lançador morto segurava o tubo, e o prazo não valia.
+  # O vigia sai do que resta depois da sonda; calculado antes dela, a soma passava do orçamento.
+  [ -f "$_ER" ] && [ -z "$_DENTRO" ] && _dsr_vigia
+  if [ "${#_VG[@]}" -eq 0 ]; then _VG=(_dsr_lim); fi; "${_VG[@]}" $PY "$RAIZ/hooks/autolimpar.py" <<<"$EV" 2>/dev/null
 fi
 exit 0

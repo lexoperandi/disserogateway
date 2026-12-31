@@ -10,6 +10,12 @@
 # advogado do que instalar ou consertar; a entrega continua sem liberação. Sem transcript
 # legível, ou sem peça possível nele, passa (exit 0), como no .py. STDOUT (decisão) preservado;
 # STDERR do .py suprimido.
+# ORÇAMENTO, em segundos, contado daqui (25/12/2026; ver _dsr_resta em _escopo_rapido.sh), abaixo dos 50 s do hooks.json.
+# Não é menor que o limite inteiro de antes (40 s). Sem ele, o Python que não respondia fazia o hook ser cancelado, e a peça
+# saía sem conferência; estourado o prazo, vale a falha fechada.
+SECONDS=0; _ORC=41; _ORCP=$$
+# Sem o _escopo_rapido.sh ao lado (cópia parcial), roda sem prazo, como antes.
+_ESTOUROU=""; _dsr_lim() { "$@"; }; _dsr_estourou() { return 1; }; _dsr_resta() { _RESTA=9999; }
 export PYTHONUTF8=1
 # Ambiente herdado (Aikido 69680016): variáveis que mudam o que o Python carrega não chegam ao gate.
 unset PYTHONPATH PYTHONHOME PYTHONSTARTUP PYTHONINSPECT PYTHONUSERBASE LD_PRELOAD LD_AUDIT DYLD_INSERT_LIBRARIES
@@ -55,11 +61,15 @@ _PYW() { _W=""; case "$1" in */*) _W="$1"; return ;; esac; local IFS=:; for _d i
 # que fazia cada hook recompilar o próprio módulo a cada chamada (gate_entrega: 0,38 s contra 0,20 s).
 unset PYTHONDONTWRITEBYTECODE; export PYTHONPYCACHEPREFIX="${HOME:-/tmp}/.dissero/pycache"
 _PYOK="${HOME:-/tmp}/.dissero/python_ok"
-PY=""; for _v in 1 2; do for _c in python3 python "py -3" /opt/homebrew/bin/python3 /usr/local/bin/python3; do _PYW "${_c%% *}"; [ -n "$_W" ] || continue; case "$_W" in */WindowsApps/*) [ "$_v" = 2 ] || continue ;; *) [ "$_v" = 1 ] || continue ;; esac; _M=""; [ -f "$_PYOK" ] && { IFS= read -r _M < "$_PYOK" || :; }; _X="${_M##*|}"; if [ -n "$_PYOK" ] && [ "$_PYOK" -nt "$_W" ] && [ "${_M%|*}" = "$_c|$_W" ]; then case "$_X" in *" "*|"") PY="$_c" ;; *) if [ -x "$_X" ]; then PY="$_X"; else PY="$_c"; fi ;; esac; break 2; fi; $_c -c "import sys; sys.exit(sys.version_info < (3, 9))" </dev/null >/dev/null 2>&1 && { PY="$_c"; _X="$($_c -c "import sys; print(sys.executable)" </dev/null 2>/dev/null)"; _X="${_X%$'\r'}"; _X="${_X//\\/\/}"; case "$_X" in *" "*|"") ;; *) [ -x "$_X" ] && PY="$_X" ;; esac; [ -n "$_PYOK" ] && mkdir -p "${_PYOK%/*}" 2>/dev/null && printf '%s' "$_c|$_W|$_X" > "$_PYOK.$$" 2>/dev/null && mv -f "$_PYOK.$$" "$_PYOK" 2>/dev/null; break 2; }; done; done
+PY=""; for _v in 1 2; do for _c in python3 python "py -3" /opt/homebrew/bin/python3 /usr/local/bin/python3; do _PYW "${_c%% *}"; [ -n "$_W" ] || continue; case "$_W" in */WindowsApps/*) [ "$_v" = 2 ] || continue ;; *) [ "$_v" = 1 ] || continue ;; esac; _M=""; [ -f "$_PYOK" ] && { IFS= read -r _M < "$_PYOK" || :; }; _X="${_M##*|}"; if [ -n "$_PYOK" ] && [ "$_PYOK" -nt "$_W" ] && [ "${_M%|*}" = "$_c|$_W" ]; then case "$_X" in *" "*|"") PY="$_c" ;; *) if [ -f "$_X" ] && [ -x "$_X" ]; then PY="$_X"; else PY="$_c"; fi ;; esac; break 2; fi; _dsr_lim $_c -c "import sys; sys.exit(sys.version_info < (3, 9))" </dev/null >/dev/null 2>&1; _RS=$?; [ "$_RS" = 0 ] || { _dsr_estourou && _ESTOUROU=1; }; [ "$_RS" = 0 ] && { PY="$_c"; _X=""; _dsr_resta; IFS= read -r -d '' -n 4096 -t "$_RESTA" _X < <(_dsr_lim $_c -c "import sys; print(sys.executable)" </dev/null 2>/dev/null); _X="${_X%$'\n'}"; _X="${_X%$'\r'}"; _X="${_X//\\/\/}"; case "$_X" in *$'\n'*) _X="" ;; esac; case "${_X##*/}" in python*|Python*) ;; *) _X="" ;; esac; case "$_X" in *" "*|"") ;; *) [ -f "$_X" ] && [ -x "$_X" ] && PY="$_X" ;; esac; [ -n "$_X" ] && [ -n "$_PYOK" ] && mkdir -p "${_PYOK%/*}" 2>/dev/null && printf '%s' "$_c|$_W|$_X" > "$_PYOK.$$" 2>/dev/null && mv -f "$_PYOK.$$" "$_PYOK" 2>/dev/null; break 2; }; done; done
+_demorou() { bloquear "o Python 3 deste computador não respondeu a tempo" "feche programas pesados ou reinicie o computador e peça a entrega de novo" "Repita a entrega; se acontecer de novo, feche programas pesados ou reinicie o computador"; }
+[ -z "$PY" ] && [ -n "$_ESTOUROU" ] && _demorou
 [ -n "$PY" ] || bloquear "o Python 3 não foi encontrado neste computador" "instale o Python 3 (python.org)" "Instale o Python 3 (python.org)"
 
 # O gate escreve direto na saída, sem pipe nem captura em subshell (cada fork custa caro no
 # Windows). Saída != 0 continua bloqueando como antes.
-$PY "$RAIZ/hooks/gate_entrega_subagente.py" <<<"$EV" 2>/dev/null; RC=$?
+_dsr_lim $PY "$RAIZ/hooks/gate_entrega_subagente.py" <<<"$EV" 2>/dev/null; RC=$?
+# O relógio decide, não o código: Python com defeito também sai 124 ou 137.
+[ "$RC" -ne 0 ] && _dsr_estourou && _demorou
 [ "$RC" -eq 0 ] || bloquear "o gate_entrega_subagente.py terminou com erro (saída $RC)" "confira se o Python 3 roda (python --version) e reinstale o plugin" "Confira se o Python 3 roda (python --version) e reinstale o plugin"
 exit 0

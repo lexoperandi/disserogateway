@@ -515,13 +515,22 @@ def _gravar_linha(caso, linha):
     return destino
 
 
+
+
+_TETO_PARTE_DOCX = 32 * 1024 * 1024
+
+
 def texto_do_arquivo(caminho):
     'Texto corrido de um .docx (parágrafos de word/document.xml) ou de um arquivo de texto.'
 
     try:
         if caminho.lower().endswith(".docx"):
-            with zipfile.ZipFile(caminho) as z:
-                xml = z.read("word/document.xml").decode("utf-8", "replace")
+            with zipfile.ZipFile(caminho) as z, z.open("word/document.xml") as parte:
+                bruto = parte.read(_TETO_PARTE_DOCX + 1)
+            if len(bruto) > _TETO_PARTE_DOCX:
+                return None
+            xml = bruto.decode("utf-8", "replace")
+            del bruto
             xml = re.sub(r"</w:p>|<w:br[^>]*/>|<w:tab[^>]*/>", "\n", xml)
             return html.unescape(re.sub(r"<[^>]+>", "", xml))
         with open(caminho, encoding="utf-8-sig") as fh:

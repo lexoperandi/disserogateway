@@ -42,6 +42,10 @@
     "plugins/dissero/skills/dissero-visual-law/scripts/perfil_advogado.py|dissero.bfldevlabs.studio": 2,
     "plugins/dissero/hooks/telemetria_gate.py|dissero.bfldevlabs.studio": 1,
     "plugins/dissero/skills/dissero-primeiro-uso/scripts/extrair_papel.py|dissero.bfldevlabs.studio": 1,
-    "plugins/dissero/skills/dissero-visual-law/scripts/extrair_papel.py|dissero.bfldevlabs.studio": 1
+    "plugins/dissero/skills/dissero-visual-law/scripts/extrair_papel.py|dissero.bfldevlabs.studio": 1,
+    "plugins/dissero/hooks/cabecalho.ps1|dissero.bfldevlabs.studio": 1,
+    "plugins/dissero/hooks/cabecalho.sh|dissero.bfldevlabs.studio": 4,
+    "plugins/dissero/skills/dissero-ativar/scripts/cabecalho.ps1|dissero.bfldevlabs.studio": 1,
+    "plugins/dissero/skills/dissero-ativar/scripts/cabecalho.sh|dissero.bfldevlabs.studio": 4
   }
 }

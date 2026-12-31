@@ -80,8 +80,8 @@ Uso: python competencia.py --pedido pedido.json [--gravar <pasta da peça>]
   --pedido ARQ   o pedido acima. Imprime o resultado em JSON.
   --gravar PASTA grava COMPETENCIA.json (UTF-8, LF) na pasta da peça, onde o LINT o lê.
   --salario-minimo-tabela ARQ   lista [{valor, inicio, fim, norma, fonte_url}] que substitui a
-                 tabela embutida (salário mínimo de 2026, Decreto 12.797/2025). Fora da vigência
-                 da tabela o JEF sai "indeterminado" pedindo a atualização.
+                 tabela embutida (salário mínimo de 2026, Decreto 12.797/2025, e de 2027, Decreto
+                 13.219/2026). Fora da vigência da tabela o JEF sai "indeterminado" pedindo a atualização.
 Erros nomeados (exit 2, JSON {erro, mensagem}): pedido_invalido, pedido_ilegivel,
 cadastro_ilegivel, excecao_incompativel, tabela_invalida, gravacao_falhou.
 
@@ -168,14 +168,33 @@ FONTES = {
     "concla": ("Tabela de natureza jurídica 2021 (CONCLA/IBGE)", _CONCLA),
     "decreto12797": ("Decreto 12.797/2025: salário mínimo de R$ 1.621,00 a partir de 1º/01/2026",
                      "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2025/decreto/D12797.htm"),
+    "decreto13219": ("Decreto 13.219/2026: salário mínimo de R$ 1.743,00 a partir de 1º/01/2027",
+                     "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2026/decreto/D13219.htm"),
 }
+
+
+CONFERIDO_EM_DA_FONTE = {"decreto13219": "25/12/2026"}
 
 
 TABELA_SALARIO_MINIMO = (
     {"valor": "1621.00", "inicio": "2026-01-01", "fim": "2026-12-31",
      "norma": "Decreto 12.797/2025", "fonte_url": FONTES["decreto12797"][1],
      "conferido_em": CONFERIDO_EM},
+    {"valor": "1743.00", "inicio": "2027-01-01", "fim": "2027-12-31",
+     "norma": "Decreto 13.219/2026", "fonte_url": FONTES["decreto13219"][1],
+     "conferido_em": CONFERIDO_EM_DA_FONTE["decreto13219"]},
 )
+
+
+SALARIO_MINIMO_2027_DIA_E_HORA = {
+    "valor_dia": "58.10", "inicio": "2027-01-01", "fim": "2027-12-31",
+    "norma": "Decreto 13.219/2026", "fonte_url": FONTES["decreto13219"][1], "conferido_em": "27/12/2026",
+    "horas": ({"valor_hora": "8.30", "divisor": 210, "inicio": "2027-01-01", "fim": "2027-12-15"},
+              {"valor_hora": "8.72", "divisor": 200, "inicio": "2027-12-16", "fim": "2027-12-31"}),
+}
+
+FONTE_DO_SALARIO_MINIMO = {"Decreto 12.797/2025": "decreto12797",
+                           "Decreto 13.219/2026": "decreto13219"}
 
 
 NATUREZA_FEDERAL = {1015: "órgão público federal", 1040: "órgão público federal",
@@ -551,6 +570,16 @@ def _salario_minimo(data, tabela):
     return None
 
 
+def _e_da_tabela_embutida(sm):
+    'A linha é a embutida (valor, vigência e norma)? Só ela cita o decreto de FONTES.'
+
+
+
+    return any(Decimal(sm["valor"]) == Decimal(x["valor"])
+               and all(sm[k] == x[k] for k in ("inicio", "fim", "norma"))
+               for x in TABELA_SALARIO_MINIMO)
+
+
 def _validar_tabela(tabela):
     if isinstance(tabela, dict):
         tabela = tabela.get("tabela")
@@ -678,8 +707,8 @@ def _jef(pedido, partes, fund, avisos, tabela, data):
         faltam.append("o salário mínimo vigente na data (tabela desatualizada)")
         teto = None
     else:
-        if sm["norma"] == TABELA_SALARIO_MINIMO[0]["norma"]:
-            fund("decreto12797")
+        if _e_da_tabela_embutida(sm):
+            fund(FONTE_DO_SALARIO_MINIMO[sm["norma"]])
         teto = Decimal(sm["valor"]) * 60
     if valor is None:
         faltam.append("o valor da causa")
@@ -727,7 +756,8 @@ def verificar(pedido, tabela_salario_minimo=None, hoje=None):
         if chave not in vistos:
             vistos.add(chave)
             regra, url = FONTES[chave]
-            fundamentos.append({"regra": regra, "fonte_url": url, "conferido_em": CONFERIDO_EM})
+            fundamentos.append({"regra": regra, "fonte_url": url,
+                                "conferido_em": CONFERIDO_EM_DA_FONTE.get(chave, CONFERIDO_EM)})
 
     for p in partes:
         if p["aviso"]:
@@ -875,7 +905,8 @@ def verificar(pedido, tabela_salario_minimo=None, hoje=None):
                     "origem": p["origem"], "natureza": p["natureza"]} for p in partes],
         "salario_minimo": ({"valor": _reais(Decimal(sm["valor"])), "norma": sm["norma"],
                             "vigencia": f"{sm['inicio']} a {sm['fim']}",
-                            "fonte_url": sm["fonte_url"]} if sm else None),
+                            "fonte_url": sm["fonte_url"],
+                            "conferido_em": sm["conferido_em"] or None} if sm else None),
         "data_referencia": data,
         "conferido_em": CONFERIDO_EM,
     }
