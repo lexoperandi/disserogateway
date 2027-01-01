@@ -56,6 +56,7 @@
 import argparse
 import json
 import os
+import stat
 import sys
 import tempfile
 import time
@@ -282,10 +283,30 @@ def _pesquisa_incoerente(p):
     return []
 
 
+TETO_ESTADO_BYTES = 1 << 20
+TETO_MODELO_BYTES = 8 << 20
+_ETIQUETAS_DE_LINK = frozenset({
+    getattr(stat, "IO_REPARSE_TAG_SYMLINK", 0xA000000C),
+    getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003),
+})
+
+
+def _info_eh_link(info):
+    return stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", None) in _ETIQUETAS_DE_LINK
+
+
 def _ler(caminho):
+    'O JSON do estado, ou None. Só arquivo regular (link, junção e dispositivo não são lidos:'
+
     try:
-        with open(caminho, encoding="utf-8-sig") as fh:
-            return json.load(fh)
+        info = os.lstat(caminho)
+        if _info_eh_link(info) or not stat.S_ISREG(info.st_mode) or info.st_size > TETO_ESTADO_BYTES:
+            return None
+        with open(caminho, "rb") as fh:
+            bruto = fh.read(TETO_ESTADO_BYTES + 1)
+        if len(bruto) > TETO_ESTADO_BYTES:
+            return None
+        return json.loads(bruto.decode("utf-8-sig"))
     except (OSError, ValueError):
         return None
 
@@ -315,8 +336,11 @@ def _gravar_atomico(caminho, texto):
 
 def documento(e, modelo=MODELO, caminho_estado=None):
     """O HTML do modelo com o estado embutido. Levanta ValueError se o modelo não tem a ponte."""
-    with open(modelo, encoding="utf-8") as fh:
-        html = fh.read()
+    with open(modelo, "rb") as fh:
+        bruto = fh.read(TETO_MODELO_BYTES + 1)
+    if len(bruto) > TETO_MODELO_BYTES:
+        raise ValueError("modelo acima do teto de tamanho")
+    html = bruto.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
     if MARCA_PONTE not in html or html.count(LUGAR_ESTADO) != 1 or html.count(LUGAR_CAMINHO) != 1:
         raise ValueError("modelo sem a ponte do estado")
     estado = json.dumps(e, ensure_ascii=False, sort_keys=True).replace("</", "<\\/")

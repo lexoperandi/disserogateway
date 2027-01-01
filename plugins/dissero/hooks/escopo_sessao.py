@@ -115,17 +115,84 @@ def _rede_responde(caminho):
     return _REDE[chave]
 
 
+_RESPOSTAS = "ANONIMIZACAO_DOCUMENTOS.json"
+_OUTROS_DO_CASO = ("ANONIMIZACAO_CASO.json", "banca_estado.json")
+_REUNE = {}
+_DE_PROGRAMA = ("package.json", "pyproject.toml", "setup.py", "requirements.txt", "requirements-dev.txt", "pytest.ini", "Cargo.toml", "go.mod",
+                "pom.xml", "build.gradle", "composer.json", "Gemfile", "CMakeLists.txt", "Makefile", "tsconfig.json", "wrangler.toml")
+
+
+def _repositorio_de_programa(pasta):
+    return os.path.exists(os.path.join(pasta, ".git")) and any(os.path.isfile(os.path.join(pasta, x)) for x in _DE_PROGRAMA)
+
+
+def _reune_projetos(pasta):
+    """A pasta tem três ou mais repositórios de programa: é a dos projetos, não a de um cliente que guarda as peças em repositórios."""
+    if pasta in _REUNE:
+        return _REUNE[pasta]
+    quantos = 0
+    try:
+        with os.scandir(pasta) as itens:
+            for i, item in enumerate(itens):
+                quantos += item.is_dir() and _repositorio_de_programa(item.path)
+                if quantos > 2 or i > 2000:
+                    break
+    except OSError:
+        quantos = 0
+    _REUNE[pasta] = quantos > 2
+    return _REUNE[pasta]
+
+
+def _sem_repetir(pares):
+    if len({k for k, _ in pares}) != len(pares):
+        raise ValueError("chave repetida")
+    return dict(pares)
+
+
+def _so_respostas_nao(arquivo):
+    """Nenhum documento foi mandado anonimizar. Registro vazio, grande demais ou que não se lê conta como marca de caso."""
+    try:
+        if os.path.getsize(arquivo) > 1_000_000:
+            return False
+        with open(arquivo, encoding="utf-8") as fh:
+            documentos = json.load(fh, object_pairs_hook=_sem_repetir)["documentos"]
+        return bool(documentos) and all(d["resposta"] == "nao" for d in documentos.values())
+    except Exception:
+        return False
+
+
+def _tem_marca_de_caso(d, repositorio_abaixo=False):
+    'A resposta sobre um documento avulso, gravada num projeto de programa, fazia do repositório um caso; na pasta que reúne os'
+
+    achadas = [m for m in _MARCAS_CASO if os.path.isfile(os.path.join(d, m))]
+    if achadas != [_RESPOSTAS]:
+        return bool(achadas)
+    if any(os.path.exists(os.path.join(d, m)) for m in _OUTROS_DO_CASO) or not _so_respostas_nao(os.path.join(d, _RESPOSTAS)):
+        return True
+    if _repositorio_de_programa(d) or repositorio_abaixo and _reune_projetos(d):
+        return False
+
+
+    try:
+        os.scandir(d).close()
+    except OSError:
+        return True
+    return tem_sinal(d)
+
+
 def _pasta_de_caso(caminho, nomeada=False):
     """«nomeada»: a pasta da sessão ou o caminho pedido à ferramenta, que se consulta sem prazo."""
     try:
         d = os.path.abspath(caminho) if caminho else ""
         if d and not nomeada and not _rede_responde(d):
             return False
+        abaixo = False
         for _ in range(8):
             if not d:
                 return False
-            if any(os.path.isfile(os.path.join(d, m)) for m in _MARCAS_CASO):
+            if _tem_marca_de_caso(d, abaixo):
                 return True
+            abaixo = abaixo or _repositorio_de_programa(d)
             pai = os.path.dirname(d)
             if pai == d:
                 return False
@@ -156,7 +223,7 @@ def _filha_de_caso(pasta):
             for n, item in enumerate(itens):
                 if n >= 200:
                     return False
-                if item.is_dir() and any(os.path.isfile(os.path.join(item.path, m)) for m in _MARCAS_CASO):
+                if item.is_dir() and _tem_marca_de_caso(item.path):
                     return True
     except OSError:
         pass
@@ -199,6 +266,43 @@ _CONECTOR_DE_TRABALHO = frozenset((
 
 _COMANDO = re.compile(r"(?i)^\s*(?:<(command-message|command-args)>[^<]*</\1>\s*)*<command-name>\s*/?dissero\b")
 _JANELA_TRANSCRICAO = 4 << 20
+
+
+_TETO_TRANSCRICAO_INTEIRA = 64 << 20
+
+_TETO_SETTINGS_LOCAL = 256 << 10
+
+
+_UNIDADE_LOCAL = re.compile(r"[A-Za-z]:[\\/]")
+
+
+def forma_local(c, windows=None):
+    'Lista branca de FORMA do caminho, sem tocar o disco (segunda rodada do Aikido 1566013167, 28/12/2026). No'
+
+
+
+
+    if not isinstance(c, str) or not c:
+        return False
+    if (os.name == "nt") if windows is None else windows:
+        return bool(_UNIDADE_LOCAL.match(c))
+    return c[0] == "/" and c[1:2] not in ("/", "\\")
+
+
+def transcricao_valida(caminho):
+    'O `transcript_path` do evento só é aberto se for arquivo comum local com sufixo .jsonl. Caminho de rede ou'
+
+
+
+    try:
+        c = os.fspath(caminho).strip() if isinstance(caminho, (str, os.PathLike)) else ""
+        if not isinstance(c, str) or not c.lower().endswith(".jsonl") or "\x00" in c:
+            return False
+        if not forma_local(c):
+            return False
+        return not os.path.islink(c) and os.path.isfile(c)
+    except Exception:
+        return False
 
 
 def uso_do_dissero(nome, entrada):
@@ -252,7 +356,7 @@ def _uso_na_transcricao(tp, inteira=False):
     try:
         tamanho = os.path.getsize(tp)
         with open(tp, "rb") as fh:
-            if inteira or tamanho <= 2 * _JANELA_TRANSCRICAO:
+            if (inteira and tamanho <= _TETO_TRANSCRICAO_INTEIRA) or tamanho <= 2 * _JANELA_TRANSCRICAO:
                 dados = fh.read()
             else:
                 dados = fh.read(_JANELA_TRANSCRICAO)
@@ -316,6 +420,31 @@ def entrega_juridica(evento):
 _COPIA_OU_ENVIO = re.compile(r"(?i)(?:^|[\s;&|(])(?:cp|mv|rsync|scp|copy|move|copy-item|move-item|xcopy|robocopy|zip|tar)\s")
 
 
+def _settings_local_do_projeto(p):
+    'O arquivo a ler: o próprio, ou o destino do link simbólico quando ele é um arquivo comum LOCAL.'
+
+
+
+
+
+    if not os.path.islink(p):
+        return p
+    try:
+        alvo = os.readlink(p)
+        if os.name == "nt" and alvo[:4] == "\\\\?\\" and alvo[4:8].upper() != "UNC\\":
+            alvo = alvo[4:]
+        if not forma_local(alvo):
+            if alvo[:1] in ("/", "\\"):
+                return None
+            alvo = os.path.join(os.path.dirname(p), alvo)
+        alvo = os.path.normpath(alvo)
+        if not forma_local(alvo) or os.path.islink(alvo) or not os.path.isfile(alvo):
+            return None
+        return alvo
+    except Exception:
+        return None
+
+
 def _desligado_local(cwd):
     'enabledPlugins dissero@dissero=false no .claude/settings.local.json do'
 
@@ -326,8 +455,12 @@ def _desligado_local(cwd):
             if not d:
                 return False
             p = os.path.join(d, ".claude", "settings.local.json")
-            if os.path.isfile(p):
-                dados = json.loads(open(p, encoding="utf-8").read())
+
+            p = _settings_local_do_projeto(p) if os.path.lexists(p) else None
+
+            if p and os.path.isfile(p) and os.path.getsize(p) <= _TETO_SETTINGS_LOCAL:
+                with open(p, encoding="utf-8") as fh:
+                    dados = json.loads(fh.read(_TETO_SETTINGS_LOCAL + 1))
                 planos = dados.get("enabledPlugins") if isinstance(dados, dict) else None
                 if isinstance(planos, dict) and planos.get("dissero@dissero") is False:
                     return True
@@ -391,7 +524,7 @@ def ativo(evento):
             if _pasta_de_caso(alvo):
                 return True
         tp = evento.get("transcript_path")
-        if isinstance(tp, str) and tp.strip() and os.path.isfile(tp.strip()):
+        if isinstance(tp, str) and transcricao_valida(tp):
             if _uso_na_transcricao(tp.strip(), evento.get("hook_event_name") in ("UserPromptSubmit", "SessionStart")):
                 ativar(sid, "uso-do-dissero")
                 return True

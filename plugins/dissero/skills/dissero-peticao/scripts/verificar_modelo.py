@@ -174,8 +174,13 @@ def _raiz_transcripts(session_id, override):
 
     if _full_str(override):
         return override.strip()
-    padrao = os.path.join(os.path.expanduser("~"), ".claude", "projects", "*",
-                          session_id, "subagents")
+
+
+    sid = session_id.strip() if isinstance(session_id, str) else ""
+    if not sid or sid in (".", "..") or os.path.basename(sid) != sid:
+        return ""
+    padrao = os.path.join(glob.escape(os.path.join(os.path.expanduser("~"), ".claude", "projects")),
+                          "*", glob.escape(sid), "subagents")
     achados = sorted(glob.glob(padrao))
     return achados[0] if achados else ""
 
@@ -210,6 +215,10 @@ def raiz_por_ids(ids, session_id=None, override=None):
     if _serve(direta):
         return direta
     if _full_str(override):
+
+
+        return ""
+    if not _full_str(session_id):
 
 
         return ""

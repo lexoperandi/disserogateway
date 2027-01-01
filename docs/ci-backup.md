@@ -138,3 +138,30 @@ a reserva passa a incluir a troca do check exigido, na mesma mudança.
   for automatizada, ela nasce com a própria classificação função →
   reserva e aprovação humana embutida — fora do escopo desta reserva,
   que nunca publica.
+
+## Frente B — pesado na VPS, hosted só leve (2026-12-29)
+
+Redesenho de CI aprovado por Bruno: a verificação pesada deste repo
+(`ci-backup.yml`) passa a mirar o runner efêmero isolado da VPS, label
+`disserogateway-suites-vps` (JIT de uso único mintado fora da VPS, workspace destruído,
+sem token residente, egresso por allowlist, sem rota para
+hospedeiro/tailnet — mesmo rito provado do Fons/OpenWA). Hosted fica
+só com check leve; sem runner da VPS o job espera, nunca cai para
+hospedado sozinho.
+
+Allowlist fechada, sem dispatch solto: só `workflow_dispatch` pelo
+orquestrador da esteira (fila única, Frente A no lexops-alerts),
+repo `lexoperandi/disserogateway`, workflow `ci-backup.yml`, ator `brunoflma` e SHA
+exato (`expected_sha` obrigatório, conferido contra `github.sha` no
+job). PR e fork nunca ganham runner; nenhum segredo novo, nenhum
+deploy, nenhum gasto, nenhum check obrigatório alterado por esta
+mudança.
+
+Gates antes de valer (Bruno): merge deste PR; habilitar a entrada
+deste repo na allowlist do orquestrador/validador da VPS com a
+allowlist de egresso própria conferida; prova de isolamento e um run
+real verde no SHA exato com runners de volta a zero; religar o
+workflow (hoje `disabled_manually` na contenção do Actions).
+Rollback: voltar `runs-on` para hospedado por PR (merge é gate) ou
+desabilitar a entrada na allowlist — o job volta a esperar sem
+executar na VPS.

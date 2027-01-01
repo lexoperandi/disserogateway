@@ -369,8 +369,159 @@ def _sem_rastro_local(o):
     return o
 
 
+
+
+CHAVES_DE_IDENTIDADE = ("autor_id", "agente_id", "agent_id")
+
+
+
+
+RX_CHAVE_DE_IDENTIDADE = re.compile(r"(autor|agente|agent)(?:_[a-z0-9_]+)?", re.I)
+
+
+CHAVES_DE_PROVENIENCIA = ("session_id", "caso_id")
+
+
+
+MINIMO_ID_EM_TEXTO = 3
+
+
+MINIMO_ID_COLADO = 8
+
+
+PREFIXO_DE_ID = 8
+MINIMO_ID_ABREVIADO = 12
+
+MINIMO_ID_SEM_CAIXA = 4
+
+RX_ROTULO_NO_ID = re.compile(r"([A-Za-z]+[-_:])(.+)", re.S)
+
+
+
+
+RX_ROTULO_EM_LACO = re.compile(r"[A-Za-z]+\d{0,3}[-_:./]+")
+MINIMO_ID_SEM_ROTULO = 6
+MAXIMO_DE_ROTULOS = 6
+RX_ID_HEX = re.compile(r"[0-9a-f]+(?:-[0-9a-f]+)*", re.I)
+_ALNUM = "0-9A-Za-zÀ-ÖØ-öø-ÿ"
+
+
+def _id_aparado(valor):
+    return str(valor).strip() if isinstance(valor, (str, int)) and not isinstance(valor, bool) else ""
+
+
+def _chave_de_identidade(chave, valor):
+    """'autor', 'agente' ou None: a chave nomeia quem escreveu ou quem votou, e o valor é o id."""
+    if not isinstance(chave, str) or isinstance(valor, (dict, list)):
+        return None
+    m = RX_CHAVE_DE_IDENTIDADE.fullmatch(chave)
+    if not m:
+        return None
+    return "autor" if m.group(1).lower() == "autor" else "agente"
+
+
+def _rotulos_de_identidade(estado):
+    '(rótulos, a_apagar, estrutura): `rótulos` leva cada valor de chave de identidade (aparado) ao'
+
+
+
+
+
+    autores, agentes, sessoes, estrutura = [], [], [], set()
+
+    def colher(o):
+        if isinstance(o, dict):
+            for k, v in o.items():
+                estrutura.add(str(k).casefold())
+                tipo = _chave_de_identidade(k, v)
+                if tipo == "autor":
+                    autores.append(_id_aparado(v))
+                elif tipo == "agente":
+                    agentes.append(_id_aparado(v))
+                elif k in CHAVES_DE_PROVENIENCIA:
+                    sessoes.append(_id_aparado(v))
+                elif k in ("id", "assento") and isinstance(v, str):
+                    estrutura.add(v.strip().casefold())
+                colher(v)
+        elif isinstance(o, list):
+            for v in o:
+                colher(v)
+
+    colher(estado)
+    rotulos = {}
+    for v in autores:
+        if v and v not in rotulos:
+            n = sum(1 for r in rotulos.values() if r.startswith("autor"))
+            rotulos[v] = "autor" if not n else "autor-%d" % (n + 1)
+    for v in agentes:
+        if v and v not in rotulos:
+            rotulos[v] = "agente-%d" % (1 + sum(1 for r in rotulos.values() if r.startswith("agente-")))
+    proprios = {r.casefold() for r in rotulos.values()}
+    estrutura |= proprios
+    a_apagar = {}
+    for v, r in list(rotulos.items()) + [(v, "[sessão]") for v in sessoes if v]:
+        if len(v) >= MINIMO_ID_EM_TEXTO and v.casefold() not in estrutura:
+            a_apagar.setdefault(v, r)
+    return rotulos, a_apagar, estrutura
+
+
+def _rx_maquina(v):
+    'O id de máquina `v`: inteiro, colado ao que for; e, na forma hexadecimal ou UUID, também pelo'
+
+    inteiro = re.escape(v)
+    comeco = v[:PREFIXO_DE_ID]
+    if not (RX_ID_HEX.fullmatch(v) and len(v) >= MINIMO_ID_ABREVIADO
+            and any(c.isdigit() for c in comeco) and any(c.isalpha() for c in comeco)):
+        return inteiro
+    resto = v[PREFIXO_DE_ID:]
+    abreviado = re.escape(comeco) + "".join("(?:" + re.escape(c) for c in resto) + ")?" * len(resto)
+    return "%s|(?<![%s])%s(?![%s])" % (inteiro, _ALNUM, abreviado, _ALNUM)
+
+
+def _rx_id(valor):
+    'A expressão que acha o identificador em texto. O de máquina (MINIMO_ID_COLADO ou mais'
+
+
+
+
+
+
+
+
+
+
+
+    v = valor.strip()
+    if len(v) >= MINIMO_ID_COLADO and any(c.isdigit() for c in v):
+        corpo = _rx_maquina(v)
+        m = RX_ROTULO_NO_ID.fullmatch(v)
+        vistos = {v}
+        if m and len(m.group(2)) >= MINIMO_ID_COLADO and any(c.isdigit() for c in m.group(2)):
+            corpo += "|" + _rx_maquina(m.group(2))
+            vistos.add(m.group(2))
+        resto = v
+        for _ in range(MAXIMO_DE_ROTULOS):
+            rotulo = RX_ROTULO_EM_LACO.match(resto)
+            if not rotulo or rotulo.end() >= len(resto):
+                break
+            resto = resto[rotulo.end():]
+            if (resto not in vistos and len(resto) >= MINIMO_ID_SEM_ROTULO
+                    and any(c.isdigit() for c in resto) and any(c.isalpha() for c in resto)):
+                vistos.add(resto)
+                corpo += "|(?<![%s])(?:%s)(?![%s])" % (_ALNUM, _rx_maquina(resto), _ALNUM)
+        return re.compile(corpo, re.I)
+    if len(v) < MINIMO_ID_SEM_CAIXA and v.isalpha():
+        formas = "|".join(re.escape(f) for f in sorted({v, v.lower(), v.upper()}))
+        return re.compile("(?<![%s])(?:%s)(?![%s])" % (_ALNUM, formas, _ALNUM))
+    return re.compile("(?<![%s])%s(?![%s])" % (_ALNUM, re.escape(v), _ALNUM), re.I)
+
+
 def pseudonimizar(estado, codigo_caso, termos_vedados=()):
     'Devolve uma CÓPIA do estado apta a sair da máquina, ou levanta ValueError.'
+
+
+
+
 
 
 
@@ -425,12 +576,34 @@ def pseudonimizar(estado, codigo_caso, termos_vedados=()):
     alvos = sorted(set(titulos), key=len, reverse=True)
     vedados = sorted(set(vedados), key=len, reverse=True)
 
+    rotulos, ids_no_texto, estrutura = _rotulos_de_identidade(estado)
+    trocas_de_id = [(_rx_id(v), r) for v, r in sorted(ids_no_texto.items(), key=lambda p: -len(p[0]))]
+
     def caminhar(o):
         if isinstance(o, dict):
-            return {k: caminhar(v) for k, v in o.items()}
+
+
+
+            locais = sorted({_id_aparado(v) for k, v in o.items()
+                             if _chave_de_identidade(k, v) and _id_aparado(v) in rotulos
+                             and _id_aparado(v).casefold() not in estrutura}, key=len, reverse=True)
+            saida = {}
+            for k, v in o.items():
+                if k in CHAVES_DE_PROVENIENCIA:
+                    continue
+                if _chave_de_identidade(k, v) and _id_aparado(v) in rotulos:
+                    saida[k] = rotulos[_id_aparado(v)]
+                    continue
+                if locais and isinstance(v, str):
+                    for i in locais:
+                        v = _rx_id(i).sub(lambda _m, _r=rotulos[i]: _r, v)
+                saida[k] = caminhar(v)
+            return saida
         if isinstance(o, list):
             return [caminhar(v) for v in o]
         if isinstance(o, str):
+            for rx, r in trocas_de_id:
+                o = rx.sub(lambda _m, _r=r: _r, o)
             for t in alvos:
                 o = o.replace(t, rotulo)
             for t in vedados:
@@ -457,6 +630,10 @@ def pseudonimizar(estado, codigo_caso, termos_vedados=()):
     for t in vedados:
         if re.search(re.escape(t), bruto, flags=re.I):
             sobrou.append({"onde": "estado", "tipo": "termo vedado", "trecho": t})
+
+
+    if any(rx.search(bruto) for rx, _r in trocas_de_id):
+        sobrou.append({"onde": "estado", "tipo": "identificador de autor ou agente", "trecho": ""})
     if sobrou:
         detalhe = "; ".join("%s em %s" % (a["tipo"], a["onde"]) for a in sobrou[:5])
         raise ValueError("FALHA DE PSEUDONIMIZACAO: %d identificador(es) sobreviveram a mascara "
@@ -478,8 +655,10 @@ def _injetar(texto, estado, state_path):
     if estado is not None and PLACEHOLDER not in texto:
         raise ValueError("painel sem o marcador de estado inline (%r)" % PLACEHOLDER)
     if state_path and PLACEHOLDER_CAMINHO in texto:
+
+
         texto = texto.replace(PLACEHOLDER_CAMINHO,
-                              json_para_script(os.path.abspath(state_path)), 1)
+                              json_para_script(os.path.realpath(os.path.abspath(state_path))), 1)
     if estado is not None:
         texto = texto.replace(PLACEHOLDER, json_para_script(estado), 1)
     return texto

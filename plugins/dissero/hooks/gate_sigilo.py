@@ -1166,16 +1166,16 @@ PONTES = {
                  "cadastro de empresas e pesquisa de atualidade; o Dissero funciona sem eles e informa o alcance possível "
                  "quando um recurso não está disponível. Para outras dúvidas de ambiente, fale com o titular da sua banca "
                  "ou com o canal de suporte indicado na contratação."),
-    "comercial": ("O beta concede 7 dias de uso gratuito. Depois dele, o Dissero é contratado por licença mensal ou "
-                  "anual, que vale pelo período contratado, contado da aprovação da compra. Se mais pessoas forem usar o "
+    "comercial": ("O teste gratuito dura 7 dias. Depois dele, o Dissero é contratado por licença mensal, "
+                  "que vale pelo período contratado, contado da aprovação da compra. Se mais pessoas forem usar o "
                   "Dissero, o titular adquire os acessos adicionais. Leitura paga e consulta com custo "
                   "dependem de autorização. Valores e condições são tratados com o titular da sua banca ou pelo canal "
                   "indicado na contratação; a política de uso está em " + POLITICA_PUBLICA + "."),
     "licenca": ("A licença é pessoal, vinculada ao e-mail autorizado, e você pode usar o Dissero onde quiser, desde que "
                 "respeite a política de uso: em qualquer computador, local ou rede, no navegador, no Claude Desktop ou no "
                 "Claude Code. Trocar de computador não exige comprar outro acesso. Outra pessoa precisa do próprio acesso "
-                "adicional, adquirido pelo titular e vinculado ao e-mail dela. Vencido o beta ou o período da licença "
-                "mensal ou anual, o acesso aos recursos online é recusado; isso não apaga "
+                "adicional, adquirido pelo titular e vinculado ao e-mail dela. Vencido o teste gratuito ou o período da licença "
+                "mensal, o acesso aos recursos online é recusado; isso não apaga "
                 "arquivos ou conteúdos já recebidos. O aviso de uso da licença é informativo e não representa conclusão "
                 "de infração nem bloqueio automático. Outras dúvidas: titular da sua banca ou canal de suporte indicado "
                 "na compra; a política de uso está em " + POLITICA_PUBLICA + "."),
@@ -3236,37 +3236,167 @@ _CHAVE_COMANDO = _re_sob_demanda(r"(?:^|_)(?:command|commands|cmd|code|script|sh
 
 
 
-_INICIO_CMD = r"(?:^|[;&|(`\n\r]|\bsudo\b|\bcmd(?:\.exe)?\s+/[ck]\b|\bthen\b|\bdo\b)\s*"
+_INICIO_CMD = r"(?:^|[;&|(`\n\r]|\bsudo\b|\bcmd(?:\.exe)?\s+/[ck]\b|\bthen\b|\bdo\b)[^\S\n\r]*"
 _DATA_HORA = _re_sob_demanda(
-    _INICIO_CMD + r"(?:sudo\s+)?date\s+(?:-s\b|--set\b|-u\s+-s\b|[0-9]{6,}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4})|\bset-date\b|"
+    _INICIO_CMD + r"(?:sudo\s+)?date\s+(?:-u?s(?:\b|(?=\d))|--set\b|-u\s+-s\b|[0-9]{6,}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4})|\bset-date\b|"
     r"\btimedatectl\s+set-|\bw32tm\b[^;&|]*\s/(?:resync|config|register|unregister)\b|"
     r"\bhwclock\b[^;&|]*\s(?:--set|-w|--systohc|--hctosys|-s|--date)\b|\bfaketime\b|\bset(?:system|local)time\b|"
-    + _INICIO_CMD + r"time\s+\d{1,2}:\d{2}")
+    + _INICIO_CMD + r"time\s+\d{1,2}:\d{2}|"
+
+    + _INICIO_CMD + r"(?:sudo\s+)?(?:ntpdate\b(?![^;&|\n]{0,200}\s-[a-z]*q[a-z]*(?:\s|$))|sntp\s+-[a-z]*s[a-z]*\b)|"
+    + _INICIO_CMD + r"net1?(?:\.exe)?\s+time\b[^;&|\n]*\s/set\b|"
+    + _INICIO_CMD + r"(?:sudo\s+)?chronyc\b[^;&|\n]*\b(?:makestep|settime)\b")
 
 
 
-_SEPARA_CMD = _re_sob_demanda(r"[;&|\n\r(`]|\bthen\b|\bdo\b|\bcmd(?:\.exe)?\s+/[ck]\b")
-_LANCADORES = frozenset(("sudo", "doas", "env", "command", "exec", "nohup", "nice", "busybox", "time"))
+_SEPARA_CMD = _re_sob_demanda(r"[;&|\n\r(`{}]|\bthen\b|\bdo\b|\belse\b|\bcmd(?:\.exe)?\s+/[ck]\b")
+_LANCADORES = frozenset(("sudo", "doas", "env", "command", "exec", "nohup", "nice", "busybox", "time", "timeout", "setsid",
+                         "stdbuf", "ionice", "chrt", "taskset", "builtin", "eval", "if", "elif", "while", "until", "!",
+                         "xargs", "caffeinate", "arch"))
 _AJUSTA_DATA = _re_sob_demanda(r"(?:-s\b|--set\b|-u\s+-s\b|[0-9]{6,}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4})")
 
 
-def _relogio_com_prefixo(c):
-    """Alguma instrução do comando (normalizado) acerta a data ou a hora depois de prefixos de lançamento."""
-    for seg in _SEPARA_CMD.split(c):
-        toks = seg.split()
-        i = 0
-        while i < len(toks) and (toks[i] in _LANCADORES or toks[i].startswith("-") or re.fullmatch(r"[a-z_]\w*=\S*", toks[i])):
 
-            i += 2 if toks[i] in ("-u", "-g", "-h", "-c", "-n", "-p") and i > 0 and toks[i - 1] in ("sudo", "doas", "nice") \
-                and i + 1 < len(toks) and not toks[i + 1].startswith("-") and toks[i + 1].rsplit("/", 1)[-1] != "date" else 1
-        if i >= len(toks):
+
+
+
+_SO_TEXTO_OU_LEITURA = frozenset((
+    "echo", "printf", "print", "cat", "head", "tail", "less", "more", "grep", "egrep", "fgrep", "rg", "ag", "ack",
+    "man", "which", "type", "whereis", "help", "info", "apropos", "git", "gh", "ls", "dir", "test", "[", "[[", "wc",
+    "write-output", "write-host", "select-string", "sls", "get-content", "gc", "get-help", "get-command", "#"))
+_SYSTEMSETUP_ACERTA = _re_sob_demanda(
+    r"(?:^|\s)-set(?:date|time|networktimeserver)(?![\w-])|(?:^|\s)-setusingnetworktime\s+[\"']?off\b")
+
+
+
+
+
+
+
+
+
+
+_EXECUTOR_DE_TEXTO = frozenset((
+    "bash", "sh", "zsh", "dash", "ksh", "fish", "eval", "su", "sudo", "doas", "osascript", "watch", "xargs", "cmd",
+    "pwsh", "powershell", "trap", "alias", "script", "env", "timeout", "nohup", "exec", "command", "source", ".",
+    "at", "parallel", "time", "nice", "flock", "stdbuf", "setsid", "wsl", "invoke-expression", "iex", "start-process",
+    "saps", "if", "while", "until", "!", "function", "busybox", "chroot", "nsenter", "runuser", "pkexec", "strace"))
+_SHELL_QUE_LE_A_ENTRADA = frozenset(("bash", "sh", "zsh", "dash", "ksh", "fish", "sudo", "xargs", "su", "doas", "env",
+                                     "pwsh", "powershell", "cmd", "iex", "invoke-expression"))
+_INTERPRETE_DE_CODIGO = _re_sob_demanda(r"python[\d.]*w?|py|node|deno|bun|perl|ruby|php|lua|rscript|tclsh")
+_PRIMITIVA_QUE_EXECUTA = _re_sob_demanda(
+    r"system|popen|subprocess|spawn|exec|child_process|check_output|check_call|getoutput|shell|\bsh\b|\bbash\b|`")
+_TEXTO_ENTRE_ASPAS = _re_sob_demanda(r"'([^']*)'|\"((?:[^\"\\]|\\.)*)\"")
+_MARCA_DE_ASPAS = _re_sob_demanda("\x00(\\d+)\x00")
+
+_DATA_COM_OPCAO_S = _re_sob_demanda(r"(?:^|\s)(?:-u?s|-su|--s(?:et?)?)(?:[\s=]|$|(?<=s)\d)")
+_AJUSTA_DATA_DIRETO = _re_sob_demanda(
+    r"(?:-u\s+)?(?:-u?s(?:\b|(?=\d))|-su\b|--s(?:et?)?(?:[\s=]|$)|[0-9]{6,}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4})")
+_MAX_ASPAS_DO_RELOGIO = 3
+
+
+
+
+
+_RELOGIO_SO_COM_PREFIXO = False
+
+
+def _nome_do_verbo(t):
+    verbo = t.rsplit("/", 1)[-1]
+    return verbo[:-4] if verbo.endswith(".exe") else verbo
+
+
+def _relogio_com_prefixo(c, fundo=0, saida_executa=False):
+    """Alguma instrução do comando (normalizado) acerta a data ou a hora; ver os comentários acima."""
+    if "''" in c or '""' in c:
+        c = c.replace("''", "").replace('""', "")
+    if "date" not in c and "systemsetup" not in c and "time" not in c:
+        return False
+    guardados = []
+
+    def guarda(m):
+        dentro = m.group(1) if m.group(1) is not None else m.group(2)
+        if not dentro:
+            return ""
+        if not re.search(r"[\s;&|()`{}<>]", dentro):
+            return dentro
+        guardados.append(dentro)
+        return " \x00%d\x00 " % (len(guardados) - 1)
+
+    nu = _TEXTO_ENTRE_ASPAS.sub(guarda, c) if ("'" in c or '"' in c) else c
+    separa = _re_sob_demanda_com_sinal()
+    partes = separa.split(nu)
+    for n in range(0, len(partes), 2):
+        seg = partes[n]
+        if "date" not in seg and "systemsetup" not in seg and "\x00" not in seg:
             continue
-        verbo = toks[i].rsplit("/", 1)[-1]
-        verbo = verbo[:-4] if verbo.endswith(".exe") else verbo
-        resto = " ".join(toks[i + 1:])
-        if verbo == "date" and _AJUSTA_DATA.match(resto):
-            return True
+        toks = seg.split()[:64]
+        if not toks:
+            continue
+        primeiro = _nome_do_verbo(toks[0])
+        nomes = [_nome_do_verbo(t) for t in toks if "\x00" not in t]
+        para_shell = False
+        if primeiro in ("echo", "printf") and n + 2 < len(partes) and partes[n + 1].strip() == "|":
+            seguinte = partes[n + 2].split()
+            para_shell = bool(seguinte) and _nome_do_verbo(seguinte[0]) in _SHELL_QUE_LE_A_ENTRADA
+        imprime = primeiro in ("echo", "printf") and (saida_executa or para_shell)
+        if primeiro in _SO_TEXTO_OU_LEITURA and not imprime:
+            continue
+        if imprime:
+            toks = toks[1:]
+        prefixo = True
+        for k, t in enumerate(toks):
+            verbo = _nome_do_verbo(t)
+            if verbo in ("date", "gdate", "systemsetup") and "\x00" not in t \
+                    and not re.match(r"[a-z][a-z0-9+.-]*:/", t):
+                resto = " ".join(toks[k + 1:])
+                if verbo == "systemsetup" and _SYSTEMSETUP_ACERTA.search(resto):
+                    return True
+                if verbo != "systemsetup" and (
+                        (_AJUSTA_DATA_DIRETO.match(resto) and (prefixo or (
+                            not _RELOGIO_SO_COM_PREFIXO and re.match(r"(?:-u\s+)?-|--s", resto))))
+                        or (prefixo and _DATA_COM_OPCAO_S.search(resto.split("\x00", 1)[0]))):
+                    return True
+            if prefixo and not (t in _LANCADORES or t.startswith("-") or t in ("/c", "/k")
+                                or re.fullmatch(r"[a-z_]\w*=\S*|\d+(?:[.,]\d+)?[smhd]?", t)
+                                or (k > 0 and toks[k - 1].startswith("-"))):
+                prefixo = False
+        if "\x00" not in seg or fundo >= _MAX_ASPAS_DO_RELOGIO:
+            continue
+
+        executor = imprime or any(x in _EXECUTOR_DE_TEXTO for x in nomes) or (n > 0 and "cmd" in partes[n - 1])
+        codigo = not executor and any(_INTERPRETE_DE_CODIGO.fullmatch(x) for x in nomes)
+        if not executor and not codigo:
+            continue
+        for m in _MARCA_DE_ASPAS.finditer(seg):
+            dentro = guardados[int(m.group(1))]
+            if codigo:
+
+                if not _PRIMITIVA_QUE_EXECUTA.search(dentro):
+                    continue
+                literais = [a if a else b for a, b in _TEXTO_ENTRE_ASPAS.findall(dentro)]
+                candidatos = literais + [" ".join(literais)]
+            else:
+                sub = re.fullmatch(r"\s*(?:\$\((.*)\)|`(.*)`)\s*", dentro, re.S)
+                if sub:
+                    if _relogio_com_prefixo(sub.group(1) or sub.group(2) or "", fundo + 1, True):
+                        return True
+                    continue
+                candidatos = [dentro]
+            for texto in candidatos:
+                if _DATA_HORA.search(texto) or _relogio_com_prefixo(texto, fundo + 1):
+                    return True
     return False
+
+
+def _re_sob_demanda_com_sinal():
+    global _SEPARA_COM_SINAL
+    if _SEPARA_COM_SINAL is None:
+        _SEPARA_COM_SINAL = re.compile(r"([;&|\n\r(`{}]|\bthen\b|\bdo\b|\belse\b|\bcmd(?:\.exe)?\s+/[ck]\b)")
+    return _SEPARA_COM_SINAL
+
+
+_SEPARA_COM_SINAL = None
 _MUDA = _re_sob_demanda(
     r"(?:^|[\s;&|(`\"'])(?:rm|rmdir|del|erase|rd|mv|move|cp|copy|ren|rename|truncate|tee|touch|chmod|chattr|attrib|ln|shred|"
     r"unlink|install)\b|\bsed\s+(?:-\w+\s+)*-\w*i|\bperl\s+-\w*i|(?<![0-9&>])>(?!&)|"
@@ -3524,6 +3654,15 @@ def _escreve_na_fonte(c, raiz_p, cwd="", fundo=0):
 
     def absoluto(d):
         return bool(re.match(r"[a-z]:|[/~$%]", str(d).strip("\"'")))
+
+    def resolvido(d, pasta):
+
+
+
+        d = str(d or "").strip("\"'")
+        if not d or absoluto(d) or not pasta:
+            return d
+        return posixpath.normpath(str(pasta).rstrip("/") + "/" + d)
     if any(na_fonte(m.group(1)) for m in re.finditer(r"(?<![0-9&>])>>?\s*[\"']?([^\s\"';|&]+)", c)):
         return True
     if _INTERPRETE_INLINE.search(c) and _ESCRITA_NO_CODIGO.search(_SAIDA_PADRAO_NO_CODIGO.sub("print(", c)) and (
@@ -3543,13 +3682,16 @@ def _escreve_na_fonte(c, raiz_p, cwd="", fundo=0):
         verbo = verbo[:-4] if verbo.endswith(".exe") else verbo
         resto = toks[1:]
         pos = [t for t in resto if not t.startswith("-") and not re.fullmatch(r"/[a-z]{1,4}(?::\S*)?", t)]
-        if verbo in ("cd", "pushd", "set-location", "sl", "chdir"):
-            dentro, pasta = bool(pos) and na_fonte(pos[0]), (pos[0] if pos else "")
+        if verbo in ("cd", "pushd", "set-location", "sl", "chdir", "push-location"):
+            pasta = resolvido(pos[0], pasta) if pos else ""
+            if len(pasta) > 1024 and raiz_p:
+                pasta = raiz_p
+            dentro = bool(pos) and (na_fonte(pos[0]) or na_fonte(pasta))
             continue
         if verbo in _SHELL_INLINE and fundo < 3:
 
             k = next((i for i, t in enumerate(resto) if t in _SHELL_INLINE[verbo]), None)
-            if k is not None and _escreve_na_fonte(" ".join(resto[k + 1:]), raiz_p, pasta if dentro else "", fundo + 1):
+            if k is not None and _escreve_na_fonte(" ".join(resto[k + 1:]), raiz_p, pasta, fundo + 1):
                 return True
             continue
         if verbo not in _GRAVADORES:
@@ -3564,6 +3706,15 @@ def _escreve_na_fonte(c, raiz_p, cwd="", fundo=0):
         destinos += [t.split("=", 1)[1] for t in resto if "=" in t and eh_opcao(t.split("=", 1)[0])]
         destinos += [t.split(":", 1)[1] for t in resto if t[:1] == "-" and ":" in t and eh_opcao(t.split(":", 1)[0])]
         destinos += [t[2:] for t in resto if re.fullmatch(r"-o\S+", t) and verbo in ("7z", "7za", "sort")]
+        if verbo in ("tar", "bsdtar"):
+
+
+
+            destinos += [t[2:] for t in resto if re.fullmatch(r"-c[^\s=]*[/~.\\][^\s]*", t)]
+            grupos = [t.lstrip("-") for k, t in enumerate(resto)
+                      if re.fullmatch(r"-?[a-z]+", t) and (t.startswith("-") or k == 0) and "x" in t and "c" in t]
+            if grupos:
+                destinos += pos[1 if not resto[0].startswith("-") else 0:][:4]
         if verbo in _COPIA_DESTINO_FIM:
             destinos += pos if verbo == "tee" else pos[-1:]
         elif verbo in ("robocopy", "xcopy", "expand-archive", "start-bitstransfer"):
@@ -3578,14 +3729,24 @@ def _escreve_na_fonte(c, raiz_p, cwd="", fundo=0):
         elif verbo == "git":
             pastas, sub, i = [a.split("=", 1)[1] for a in ambiente
                               if a.split("=", 1)[0] in ("git_dir", "git_work_tree")], None, 0
+            acumulada, resolvidas = pasta, []
             while i < len(resto):
                 t = resto[i]
                 if t in _GIT_PASTA and i + 1 < len(resto):
                     pastas.append(resto[i + 1])
+                    if t == "-c":
+
+                        acumulada = resolvido(resto[i + 1], acumulada)
+                        if len(acumulada) > 1024 or len(resolvidas) > 16:
+                            return True
+                        resolvidas.append(acumulada)
+                    else:
+                        resolvidas.append(resolvido(resto[i + 1], pasta))
                     i += 2
                     continue
                 if "=" in t and t.split("=", 1)[0] in _GIT_PASTA:
                     pastas.append(t.split("=", 1)[1])
+                    resolvidas.append(resolvido(t.split("=", 1)[1], pasta))
                 elif not t.startswith("-"):
                     sub = t
                     break
@@ -3593,11 +3754,11 @@ def _escreve_na_fonte(c, raiz_p, cwd="", fundo=0):
             if sub == "clone":
                 depois = pos[pos.index("clone") + 1:] if "clone" in pos else []
                 destinos += depois[1:2]
-            elif sub in _GIT_QUE_MUDA and (any(na_fonte(p) for p in pastas)
+            elif sub in _GIT_QUE_MUDA and (any(na_fonte(p) for p in pastas + resolvidas)
                                            or (dentro and not any(absoluto(p) for p in pastas))):
                 return True
 
-        if any(na_fonte(d) or (dentro and not absoluto(d)) for d in destinos):
+        if any(na_fonte(d) or na_fonte(resolvido(d, pasta)) or (dentro and not absoluto(d)) for d in destinos):
             return True
 
         if dentro and not destinos and (verbo in ("tar", "bsdtar", "unzip", "7z", "7za", "expand-archive")
@@ -3735,6 +3896,11 @@ def _alvo_arquivo(c, original, entrada, nome, raiz_p, base, marcas, disco=True):
 
     if re.search(r"/\.dissero/(?:sigilo|python_ok|anonimizacao)(?:/|$|\.)", c) or (c + "/").startswith(marcas + "/") \
             or c.startswith(base + "/python_ok") or (c + "/").startswith(base + "/" + PASTA_ANONIMIZACAO + "/"):
+        return True
+
+
+    if PASTA_SUBAGENTES in c and (("/.dissero/" + PASTA_SUBAGENTES + "/") in c + "/"
+                                  or (c + "/").startswith(base + "/" + PASTA_SUBAGENTES + "/")):
         return True
     nome_arq = c.rsplit("/", 1)[-1]
 
@@ -4551,7 +4717,9 @@ def _destinos_gravados(prog, membro, palavras, i):
 def _membro_grava(membro):
     palavras = _palavras(membro)
     i, prog = _programa_do_membro(palavras)
-    if prog in ("cd", "pushd", "popd") or not all(_e_de_dados(a) for a in _alvos_de_saida(membro)):
+
+    if prog in ("cd", "pushd", "popd", "set-location", "sl", "chdir", "push-location", "pop-location") \
+            or not all(_e_de_dados(a) for a in _alvos_de_saida(membro)):
         return True
     if prog in _PROG_QUE_GRAVA:
         destinos = _destinos_gravados(prog, membro, palavras, i)
@@ -4578,6 +4746,12 @@ _OPCAO_LONGA_QUE_EXECUTA = {
 }
 
 _OPCAO_CURTA_QUE_EXECUTA = {"git": ("-o", "-c")}
+
+
+_LEITOR_DO_POWERSHELL = frozenset((
+    "get-content", "gc", "type", "select-string", "sls", "get-childitem", "gci", "get-item", "gi", "test-path",
+    "resolve-path", "get-filehash", "set-location", "sl", "chdir", "get-location", "gl", "write-output", "write-host",
+    "measure-object", "findstr", "format-hex"))
 
 
 def _atribuicao_perigosa(p):
@@ -4607,6 +4781,13 @@ def _membro_inofensivo(membro, raiz_p, cwd, inexistente_vale=True):
 
     palavras = _palavras(membro)
     i, prog = _programa_do_membro(palavras)
+
+
+    while prog == "!":
+        j, seguinte = _programa_do_membro(palavras[i + 1:])
+        if j is None:
+            break
+        i, prog = i + 1 + j, seguinte
     if any(_atribuicao_perigosa(p) for p in (palavras if i is None else palavras[:i])):
         return False
     if not all(_e_de_dados(a) for a in _alvos_de_saida(membro)):
@@ -4626,6 +4807,11 @@ def _membro_inofensivo(membro, raiz_p, cwd, inexistente_vale=True):
         return False
     if prog in _PROG_QUE_NAO_EXECUTA:
         return True
+    if prog in _LEITOR_DO_POWERSHELL:
+
+
+
+        return not re.search(r"[{(@$]", membro) and not re.search(r"[\\/]", palavras[i])
     if re.fullmatch(r"python[\d.]*|py|python3w?|pythonw", prog or ""):
         return _script_do_rito(palavras, i, raiz_p, cwd, inexistente_vale)
     if prog == "git":
@@ -4691,16 +4877,287 @@ def _sem_corpo_de_dados(c, raiz_p="", cwd=""):
 
 
 
+
+
+
+
+_HEREDOC_SEM_ASPAS_DE_DADOS = _re_sob_demanda(
+    r"(?:^|(?<=[\n;&]))[ \t]*(?:cat|tee(?:\s+-a)?)\b[^\n|`]*?<<-?[ \t]*([a-z_][\w.-]*)[^\n|`]*\n")
+
+
+def _sem_corpo_de_nota(c, raiz_p="", cwd=""):
+    saida, pos, isentou = [], 0, False
+    for m in _HEREDOC_SEM_ASPAS_DE_DADOS.finditer(c):
+        if m.start() < pos:
+            continue
+        linha = re.sub(r"<<-?[ \t]*[\w.-]+", " ", m.group(0)).strip()
+        destinos = _destinos_do_heredoc(linha)
+        if not destinos or not all(d.lower().endswith(_EXT_DE_DADOS) for d in destinos):
+            continue
+        fim = re.compile(r"^[ \t]*" + re.escape(m.group(1)) + r"[ \t]*$", re.M).search(c, m.end())
+        if not fim:
+            continue
+        if re.search(r"\$\(|`|\$\{[^}]*[`(]", c[m.end():fim.start()]):
+            continue
+        saida.append(c[pos:m.end()])
+        saida.append(" \n")
+        pos, isentou = fim.end(), True
+    if not isentou:
+        return c
+    saida.append(c[pos:])
+    sem = "".join(saida)
+    return sem if _comando_inofensivo(sem, raiz_p, cwd) else c
+
+
 def _relogio_em_texto_executado(texto):
     t = re.sub(r"[\"'`!]", "\n", texto or "")
     return bool(_DATA_HORA.search(t) or _relogio_com_prefixo(t)
                 or (re.search(r"\.dissero(?![\w.-])", t) and _APAGA.search(t)))
 
 
-def _alvo_comando(c, raiz_p, base, marcas, home, cwd=""):
-    """O comando (normalizado) mexe na proteção. «cwd» (normalizada) é a pasta corrente do evento."""
+
+
+
+
+
+
+_SETTINGS_SOLTO = _re_sob_demanda(
+    r"(?<![\w/\\.~$%{}:-])(?:\./)?((?:managed-)?settings(?:\.[\w-]+)?\.json)(?![\w.-])")
+_COPIA_PARA_PASTA = frozenset(("cp", "mv", "copy", "move", "install", "copy-item", "move-item", "cpi", "mi", "rsync",
+                               "ln", "ditto", "scp"))
+
+
+
+_SETTINGS_ALVO = _re_sob_demanda(
+    r"[^\s\"'|;&]*(?:\.claude/[^\s\"']*|managed-)settings(?!\.local\.json)(?:\.[\w-]+)?\.json")
+_ABRE_SETTINGS_PARA_ESCRITA = _re_sob_demanda(
+    r"\bopen\(\s*[\"']([^\s\"'|;&]{1,600})[\"']\s*,\s*[\"'][rbt]*[wax+]")
+_ABRE_SETTINGS_EMBRULHADO = _re_sob_demanda(
+    r"\bopen\(\s*[\w.]{1,60}\(\s*[\"']" + _SETTINGS_ALVO.pattern + r"[\"']\s*\)\s*,\s*[\"'][rbt]*[wax+]")
+_COPIADOR_COM_DESTINO_NO_FIM = frozenset(("rsync", "install", "ln", "ditto", "scp"))
+_BAIXADOR = frozenset(("curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod"))
+_GRAVADOR_POWERSHELL = frozenset(("set-content", "add-content", "out-file", "clear-content", "sc", "ac", "clc"))
+
+
+
+_COPIADOR_POWERSHELL = frozenset(("copy-item", "move-item", "cpi", "mi", "copy", "move", "cp", "mv"))
+_RENOMEADOR = frozenset(("rename-item", "ren", "rni", "rename"))
+_GRAVA_SETTINGS_NO_CODIGO = _re_sob_demanda(
+    r"\bopen\([^)]*['\"][rbt]*[wax+]|write_text|write_bytes|writefile|appendfile|copyfile|rename(?:sync)?\s*\(|"
+    r"unlink(?:sync)?\s*\(|rmsync|\bshutil\.(?:copy\w*|move)|\bos\.(?:replace|rename|remove|unlink|truncate)\b|"
+    r"file_put_contents|file\.write|\.write\(|\bopen\s*\(\s*\w+\s*,\s*[\"']>")
+
+
+_LE_SETTINGS_NO_CODIGO = _re_sob_demanda(
+    r"(?:\bopen\(\s*|readfile(?:sync)?\(\s*|require\(\s*|file_get_contents\(\s*|get-content\s+)[\"']"
+    + _SETTINGS_ALVO.pattern + r"[\"']\s*(?:\)|,\s*[\"']r[bt]?[\"']|,\s*encoding\b|,\s*[\"']utf-?8[\"']\s*\)|$|[;|])"
+    r"|\bpath\(\s*[\"']" + _SETTINGS_ALVO.pattern + r"[\"']\s*\)\s*\.\s*(?:read_text|read_bytes|exists|stat|is_file)\b")
+
+
+def _regrava_settings(c):
+    """Por palavras, membro a membro (custo linear): ver o comentário acima."""
+    if any(_SETTINGS_ALVO.fullmatch(m.group(1)) for m in _ABRE_SETTINGS_PARA_ESCRITA.finditer(c)):
+        return True
+
+
+    if "open" in c and _ABRE_SETTINGS_EMBRULHADO.search(c):
+        return True
+    if _INTERPRETE_INLINE.search(c) and _SETTINGS_ALVO.search(c) \
+            and _GRAVA_SETTINGS_NO_CODIGO.search(_SAIDA_PADRAO_NO_CODIGO.sub("print(", c)):
+
+
+        citacoes = len(re.findall(r"[\"']" + _SETTINGS_ALVO.pattern + r"[\"']", c))
+        if (not citacoes or citacoes != len(_LE_SETTINGS_NO_CODIGO.findall(c))) and not _so_cita_o_settings_no_codigo(c):
+            return True
+    for seg in re.split(r"[;&|\n]+", c):
+        if "settings" not in seg:
+            continue
+        toks = [t.strip("\"'") for t in _TOKEN.findall(seg)]
+        while toks and (toks[0] in ("sudo", "env", "command", "exec") or re.fullmatch(r"[\w.]+=\S*", toks[0])):
+            toks = toks[1:]
+        if len(toks) < 2:
+            continue
+        verbo = toks[0].rsplit("/", 1)[-1]
+        verbo = verbo[:-4] if verbo.endswith(".exe") else verbo
+        alvos = [k for k, t in enumerate(toks) if k and _SETTINGS_ALVO.fullmatch(t)]
+        if any(t.startswith("of=") and _SETTINGS_ALVO.fullmatch(t[3:]) for t in toks[1:]):
+            return True
+        if not alvos:
+            continue
+        if verbo in _GRAVADOR_POWERSHELL or verbo == "truncate":
+            return True
+        if verbo in _COPIADOR_COM_DESTINO_NO_FIM and alvos[-1] == max(
+                k for k, t in enumerate(toks) if k and not t.startswith("-")):
+            return True
+        if verbo in ("sed", "perl") and any(re.fullmatch(r"-[a-z]*i[\w.]*|--in-place(?:=.*)?", t) for t in toks[1:]):
+            return True
+        if verbo in _BAIXADOR and any(
+                toks[k - 1] in ("-o", "-outfile", "--output", "--output-document") for k in alvos):
+            return True
+        so_copia = verbo in ("cp", "copy", "copy-item", "cpi")
+        if verbo in ("copy-item", "move-item", "cpi", "mi") and any(
+                toks[k - 1] in ("-destination", "-dest") and not (so_copia and _e_copia_de_seguranca(toks[k]))
+                for k in alvos):
+            return True
+        posicionais = [k for k, t in enumerate(toks) if k and not t.startswith("-")]
+        if verbo in _COPIADOR_POWERSHELL and len(posicionais) >= 2 and alvos[-1] == posicionais[-1] \
+                and not (so_copia and _e_copia_de_seguranca(toks[alvos[-1]])):
+            return True
+        if verbo in _RENOMEADOR and posicionais and alvos[0] == posicionais[0]:
+            return True
+
+        if verbo in ("rm", "del", "erase", "remove-item", "ri", "unlink", "shred"):
+            return True
+        if verbo in ("mv", "move", "move-item", "mi") and len(posicionais) >= 2 and alvos[0] != posicionais[-1]:
+            return True
+    return False
+
+
+
+
+
+
+
+_NOME_DE_COPIA_DO_SETTINGS = _re_sob_demanda(r"settings\.(?!local\.json$)[\w-]+\.json")
+
+
+def _e_copia_de_seguranca(palavra):
+    return bool(_NOME_DE_COPIA_DO_SETTINGS.fullmatch(re.split(r"[\\/]", str(palavra or "").strip("\"'"))[-1]))
+
+
+def _sobrescreve_settings(c):
+    '`_SOBRESCREVE_SETTINGS`, menos o «Copy-Item <settings> <cópia>»: o primeiro posicional do Copy-Item é a FONTE'
+
+    for m in _SOBRESCREVE_SETTINGS.finditer(c):
+        t = m.group(0)
+        if re.match(r"(?:cp|copy|copy-item)\b", t) and _e_copia_de_seguranca(t.rstrip(" ;&|").split()[-1]):
+            continue
+        if t.startswith("copy-item"):
+            dito = t[len("copy-item"):].strip().strip("\"'")
+            resto = re.split(r"[;&|\n]", c[m.end():], 1)[0]
+            if not dito.startswith("-") and re.match(r"[\"']?\s+\S", resto):
+                continue
+        return True
+    return False
+
+
+
+
+
+
+
+
+_FONTE_DE_COPIA_NO_CODIGO = _re_sob_demanda(r"(?:shutil\.copy\w*|copyfile(?:sync)?)\(\s*(?:[\w.]+\(\s*)?$")
+
+
+_LE_VALOR_DO_DICIONARIO = _re_sob_demanda(r"\w\[|\.get\(|values\(|items\(|\*\*|\.pop\(|\bfor\b")
+
+
+def _so_cita_o_settings_no_codigo(c):
+    if _PRIMITIVA_QUE_EXECUTA.search(c):
+        return False
+    leituras = [m.span() for m in _LE_SETTINGS_NO_CODIGO.finditer(c)]
+    achou = False
+    for n, m in enumerate(_SETTINGS_ALVO.finditer(c)):
+        if n >= 16:
+            return False
+        achou = True
+        if any(a <= m.start() and m.end() <= b for a, b in leituras):
+            continue
+        ini = max(c.rfind("'", 0, m.start()), c.rfind('"', 0, m.start()))
+        if ini < 0:
+            return False
+        aspa = c[ini]
+        fim = c.find(aspa, m.end())
+        outra = c.find("'" if aspa == '"' else '"', m.end())
+        if fim < 0 or 0 <= outra < fim:
+            return False
+        antes, depois = c[ini + 1:m.start()], c[m.end():fim]
+        fora_antes, fora_depois = c[:ini].rstrip(), c[fim + 1:].lstrip()
+        if re.match(r"\s+\S", depois) and not re.search(r"[\\/]", depois):
+            continue
+        if antes.strip() and antes[-1:].isspace() and not re.search(r"[\\/~$%]", antes):
+            continue
+        if antes or depois:
+            return False
+        if fora_antes.endswith(":") and fora_depois[:1] in ("}", ",") and not _LE_VALOR_DO_DICIONARIO.search(c):
+            continue
+        if _FONTE_DE_COPIA_NO_CODIGO.search(fora_antes[-80:]) and re.match(r"\)?\s*,", fora_depois):
+            continue
+        return False
+    return achou
+
+
+def _settings_pela_pasta(c, cwd):
+    """O comando (normalizado) com o settings relativo escrito pelo caminho da pasta acompanhada (ver acima)."""
+    if "settings" not in c:
+        return c
+    partes = re.split(r"([;&|\n]+)", c)
+    pasta, mudou = str(cwd or ""), False
+    for k in range(0, len(partes), 2):
+        seg = partes[k]
+        toks = [t.strip("\"'") for t in _TOKEN.findall(seg)]
+        while toks and (toks[0] in ("sudo", "env", "command", "exec") or re.fullmatch(r"[\w.]+=\S*", toks[0])):
+            toks = toks[1:]
+        if not toks:
+            continue
+        verbo = toks[0].rsplit("/", 1)[-1]
+        verbo = verbo[:-4] if verbo.endswith(".exe") else verbo
+        pos = [t for t in toks[1:] if not t.startswith("-")]
+        if verbo in ("cd", "pushd", "set-location", "sl", "chdir", "push-location"):
+            if pos:
+                pasta = pos[0] if re.match(r"[a-z]:|[/~$%]", pos[0]) or not pasta \
+                    else posixpath.normpath(pasta.rstrip("/") + "/" + pos[0])
+                if len(pasta) > 1024:
+                    pasta = "/.claude"
+            continue
+        pasta_l = pasta.rstrip("/")
+        na_claude = bool(re.search(r"(?:^|/)\.claude$", pasta_l))
+        novo = seg
+        if na_claude:
+
+
+            novo = _SETTINGS_SOLTO.sub(
+                lambda m: pasta_l + "/" + m.group(1) if m.group(1) in ("settings.json", "managed-settings.json")
+                else m.group(0), novo)
+        if verbo in _COPIA_PARA_PASTA and len(pos) >= 1:
+            fontes = [t for t in pos if _SETTINGS_ARQ.fullmatch(t.rsplit("/", 1)[-1])
+                      and t.rsplit("/", 1)[-1] != "settings.local.json"]
+            destinos = [toks[i + 1] for i, t in enumerate(toks[:-1])
+                        if t in ("-t", "--target-directory", "-destination", "-dest")]
+            destinos += [t.split("=", 1)[1] for t in toks if t.startswith("--target-directory=")]
+            destinos = destinos or pos[-1:]
+            for d in destinos:
+                d = d.rstrip("/") or "/"
+                if d in (".", "") and na_claude:
+                    d = pasta_l
+                elif pasta_l and not re.match(r"[a-z]:|[/~$%]", d):
+                    d = posixpath.normpath(pasta_l + "/" + d)
+                if re.search(r"(?:^|/)\.claude$", d):
+                    for f in fontes:
+                        if f.rstrip("/") != d:
+                            novo += " ; %s %s %s/%s" % (verbo, f, d, f.rsplit("/", 1)[-1])
+        if novo != seg:
+            partes[k], mudou = novo, True
+    return "".join(partes) if mudou else c
+
+
+_RELOGIO_DESLIGADO = False
+
+
+def _alvo_comando(c, raiz_p, base, marcas, home, cwd="", sem_relogio=False):
+    'O comando (normalizado) mexe na proteção. «cwd» (normalizada) é a pasta corrente do evento. `sem_relogio`: o'
+
+
     if not c:
         return False
+    if sem_relogio:
+        global _RELOGIO_DESLIGADO
+        antes, _RELOGIO_DESLIGADO = _RELOGIO_DESLIGADO, True
+        try:
+            return _alvo_comando(c, raiz_p, base, marcas, home, cwd)
+        finally:
+            _RELOGIO_DESLIGADO = antes
 
 
     amb = c if _CRASE_ESCAPADA in c else None
@@ -4712,28 +5169,58 @@ def _alvo_comando(c, raiz_p, base, marcas, home, cwd=""):
     c = _provedor_absoluto(c, cwd)
     amb = _provedor_absoluto(amb, cwd) if amb is not None else c
     sem_dados = _sem_corpo_de_dados(c, raiz_p, cwd) if "<<" in c else c
-    if _DATA_HORA.search(sem_dados) or "disableallhooks" in c or _relogio_com_prefixo(sem_dados) \
-            or _desvio_de_base(c, amb):
+    sem_nota = _sem_corpo_de_nota(sem_dados, raiz_p, cwd) if "<<" in sem_dados else sem_dados
+    if "disableallhooks" in c or _desvio_de_base(c, amb):
         return True
-    if "<<" in c and sem_dados == c and _relogio_em_texto_executado(c):
+    if not _RELOGIO_DESLIGADO and (_DATA_HORA.search(sem_nota) or _relogio_com_prefixo(sem_nota)):
+        return True
+    if not _RELOGIO_DESLIGADO and "<<" in c and sem_nota == c and _relogio_em_texto_executado(c):
+        return True
+
+
+    _osa = None if _RELOGIO_DESLIGADO else re.search(r"(?<![\w.-])osascript\b", sem_dados)
+    if _osa and "do shell script" in sem_dados and _relogio_em_texto_executado(sem_dados[_osa.start():]):
         return True
     fim = r"(?=$|[/\s\"'*.;|&)])"
     if re.search(r"/\.dissero/(?:sigilo|anonimizacao)" + fim, c) or re.search(re.escape(marcas) + fim, c) \
             or re.search(re.escape(base + "/" + PASTA_ANONIMIZACAO) + fim, c) \
             or re.search(r"dsr_caso_base\W{0,3}/(?:sigilo|anonimizacao)" + fim, c):
         return True
-    if (re.search(r"\.dissero(?![\w.-])", sem_dados) or base in sem_dados) and _APAGA.search(sem_dados):
+
+
+
+
+    if PASTA_SUBAGENTES in c or "-delete" in sem_dados:
+
+
+        na_base = bool(re.search(r"\.dissero(?![\w.-])", sem_dados) or base in sem_dados or "dsr_caso_base" in sem_dados
+                       or (cwd and (re.search(r"/\.dissero(?:/|$)", cwd) or (cwd + "/").startswith(base + "/"))))
+
+        le = _so_leitura_de_terminal(c) or _copia_para_fora(c, base)
+        if not le and (_SUBAGENTES_NA_BASE.search(c) or (base + "/" + PASTA_SUBAGENTES) in c):
+            return True
+        if not le and na_base and (_SUBAGENTES_SOLTA.search(c) or re.search(r"\s-delete\b", sem_dados)):
+            return True
+    if (re.search(r"\.dissero(?![\w.-])", sem_dados) or base in sem_dados) and (
+            _APAGA.search(sem_dados) or re.search(r"\bfind\b[^|;&]*\s-delete\b", sem_dados)
+            or _destroi_a_base(sem_dados, base)
+
+            or (re.search(r"(?<![\w.-])(?:while|for|foreach|until)(?![\w.-])", sem_dados) and _LACO_GRAVA_VARIAVEL.search(sem_dados))):
         return True
+
+
+
+    if cwd and ".dissero/" in cwd + "/" or (cwd and (cwd + "/").startswith(base + "/")):
+        protegidas = "(?:" + "|".join((PASTA, PASTA_ANONIMIZACAO, PASTA_SUBAGENTES)) + ")"
+        if (re.search(r"/\.dissero/" + protegidas + r"(?:/|$)", cwd) or re.match(re.escape(base) + "/" + protegidas + r"(?:/|$)", cwd)) \
+                and not _so_leitura_de_terminal(c) and (_GRAVA_OU_REMOVE.search(sem_dados) or _APAGA.search(sem_dados)):
+            return True
 
 
 
     comp = r"/[^/\s\"';|&]*[*?\[]"
     if (re.search(re.escape(base) + comp, c) or re.search(r"(?:\.dissero|dsr_caso_base\}?)" + comp, c)) and (
-            re.search(r"(?<![0-9&<>])>|\btruncate\b|\btee\b|\bdd\b|\bshred\b|\bsed\b[^;|&]*\s-[a-z]*i|"
-                      r"\bperl\b[^;|&]*\s-[a-z]*i|\bcp\b|\bmv\b|\bln\b|\binstall\b|\brsync\b|\btouch\b|"
-                      r"\b(?:python[\d.]*|py|node|perl|ruby|php|pwsh|powershell)\b|(?<![\w-])(?:ba|z|da)?sh\s+-c\b|"
-                      r"\b(?:set|clear|add|out|remove|copy|move)-(?:content|item|file)\b|write", c)
-            or _APAGA.search(c)):
+            _GRAVA_OU_REMOVE.search(c) or _APAGA.search(c)):
         return True
     if re.search(r"\bclaude\s+plugins?\b[^;&|]*\b(?:disable|uninstall|remove|rm)\b", c) and "dissero" in c \
             and re.sub(r"dissero@local-desktop-app-uploads", "", c).count("dissero") > 0:
@@ -4755,13 +5242,15 @@ def _alvo_comando(c, raiz_p, base, marcas, home, cwd=""):
     if _APAGA.search(c) and (_CLAUDE_DIR.search(c) or any(re.search(re.escape(f) + r"/?(?=$|[\s\"';|&)*])", c)
                                                           for f in _ancestrais(raiz_p, home))):
         return True
-    if _SETTINGS_CMD.search(c):
-        if muda and "hooks" in c:
-            return True
-        if "dissero" in c and (_DESLIGA_DISSERO.search(c) or _MUDA_TEXTO.search(c)):
-            return True
-        if _SOBRESCREVE_SETTINGS.search(c) or (muda and _ENV_PROTEGIDO.search(c)):
-            return True
+
+    for cs in dict.fromkeys((c, _settings_pela_pasta(c, cwd))):
+        if _SETTINGS_CMD.search(cs):
+            if muda and "hooks" in cs:
+                return True
+            if "dissero" in cs and (_DESLIGA_DISSERO.search(cs) or _MUDA_TEXTO.search(cs)):
+                return True
+            if _sobrescreve_settings(cs) or _regrava_settings(cs) or (muda and _ENV_PROTEGIDO.search(cs)):
+                return True
     return False
 
 
@@ -4844,19 +5333,73 @@ _PALAVRAS_DAS_REGRAS = _re_sob_demanda(
 _IMPORT_PY = _re_sob_demanda(r"^\s*(?:from\s+([\w.]+)\s+import|import\s+([\w., ]+))", re.M)
 
 
+
+
+
+
+
+
+_ATRIBUICAO_PS = _re_sob_demanda(r"(?:^|(?<=[\s;&|({]))\$([A-Za-z_]\w*)[ \t]*=[ \t]*(\"[^\"\n]*\"|'[^'\n]*'|[^\s;&|]+)")
+_VARIAVEL_DO_FOR = _re_sob_demanda(r"(?:^|(?<=[\s;&|(]))for[ \t]+([A-Za-z_]\w*)[ \t]+in[ \t]+(\"[^\"\n]*\"|'[^'\n]*'|[^\s;&|]+)")
+_ECO_FIXO = _re_sob_demanda(r"\$\(\s*echo\s+(\"[^\"$`\n]*\"|'[^'\n]*'|[^\s\"'$`;&|()<>]+)\s*\)|`\s*echo\s+([^\s\"'$`;&|()<>]+)\s*`")
+_REFERENCIA_A_VARIAVEL = _re_sob_demanda(
+    r"\$\{([A-Za-z_]\w*)\}|\$env:([A-Za-z_]\w*)|\$\{env:([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)|%([A-Za-z_]\w*)%")
+_VALOR_QUE_E_CAMINHO = _re_sob_demanda(r"[\\/]|^~|^[A-Za-z]:")
+
+
+def _valor_do_ambiente(nome):
+    'O valor da variável no ambiente do hook, só quando é caminho; None nos demais (segredo não é caminho).'
+
+
+
+    if nome == "_":
+        return None
+    try:
+        v = os.environ.get(nome)
+        if v is None:
+            v = os.environ.get(nome.upper())
+    except Exception:
+        return None
+    if not v or len(v) > 1024 or "\n" in v or not _VALOR_QUE_E_CAMINHO.search(v):
+        return None
+    return v.replace("\\", "/")
+
+
 def _expandir_variaveis(texto, pasta, raiz_p):
 
     pasta = str(pasta or "").replace("\\", "/")
     valores = {m.group(1): m.group(2).strip("\"'") for m in _ATRIBUICAO_SHELL.finditer(texto)}
-    valores.update({"PWD": pasta, "HOME": os.path.expanduser("~").replace("\\", "/"),
-                    "CLAUDE_PLUGIN_ROOT": (raiz_p or "\0").replace("\\", "/")})
+    if "$" in texto:
+        for m in _ATRIBUICAO_PS.finditer(texto):
+
+            if not re.match(r"[$(\[@{]", m.group(2)):
+                valores.setdefault(m.group(1), m.group(2).strip("\"'"))
+        for m in _VARIAVEL_DO_FOR.finditer(texto):
+            valores.setdefault(m.group(1), m.group(2).strip("\"'"))
+    valores.update({"PWD": pasta, "HOME": os.path.expanduser("~").replace("\\", "/")})
+    if raiz_p:
+        valores["CLAUDE_PLUGIN_ROOT"] = raiz_p.replace("\\", "/")
+    do_ambiente = {}
 
     def troca(m):
-        nome = m.group(1) or m.group(2)
-        return valores.get(nome, valores.get(nome.upper(), m.group(0)))
+        nome = next(g for g in m.groups() if g)
+        if m.group(4) and re.match(r"[ \t]*=(?!=)", m.string[m.end():m.end() + 4]):
+            return m.group(0)
+        if nome in valores:
+            return valores[nome]
+        if nome.upper() in valores:
+            return valores[nome.upper()]
+        if nome not in do_ambiente:
+            do_ambiente[nome] = _valor_do_ambiente(nome)
+        v = do_ambiente[nome]
+        if v is None and nome.upper() == "CLAUDE_PLUGIN_ROOT" and m.group(0).startswith("$") and ":" not in m.group(0):
+            return "\0"
+        return m.group(0) if v is None else v
     texto = re.sub(r"\$\(\s*pwd\s*\)|`\s*pwd\s*`", lambda _m: pasta, texto)
+    if "echo" in texto:
+        texto = _ECO_FIXO.sub(lambda m: (m.group(1) or m.group(2)).strip("\"'"), texto)
     for _ in range(3):
-        novo = re.sub(r"\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)", troca, texto)
+        novo = _REFERENCIA_A_VARIAVEL.sub(troca, texto) if ("$" in texto or "%" in texto) else texto
         if novo == texto:
             break
         texto = novo
@@ -4865,12 +5408,19 @@ def _expandir_variaveis(texto, pasta, raiz_p):
 
 def _alvos_do_find(palavras, i, pasta):
     raizes, padroes, j = [], [], i + 1
-    while j < len(palavras) and not palavras[j].startswith(("-", "(", "!")):
+    while j < len(palavras) and not palavras[j].startswith(("-", "(", "!", "\\")):
         raizes.append(palavras[j])
         j += 1
+    sem_filtro = False
     for k in range(j, len(palavras) - 1):
-        if palavras[k] in ("-name", "-iname", "-path", "-ipath", "-wholename", "-regex"):
+        if palavras[k] in ("-name", "-iname", "-path", "-ipath", "-wholename"):
             padroes.append(palavras[k + 1])
+        elif palavras[k] in ("-regex", "-iregex"):
+
+
+            sem_filtro = True
+    if sem_filtro:
+        padroes = []
     achados, vistos = [], 0
     for r in raizes or ["."]:
         r = os.path.join(pasta, os.path.expanduser(r)) if not os.path.isabs(os.path.expanduser(r)) else r
@@ -4887,20 +5437,55 @@ def _alvos_do_find(palavras, i, pasta):
     return achados[:32]
 
 
+
+
+_NOMES_DE_GANCHO = frozenset((
+    "applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit", "pre-merge-commit", "prepare-commit-msg",
+    "commit-msg", "post-commit", "pre-rebase", "post-checkout", "post-merge", "pre-push", "pre-receive", "update",
+    "proc-receive", "post-receive", "post-update", "reference-transaction", "push-to-checkout", "pre-auto-gc",
+    "post-rewrite", "sendemail-validate", "fsmonitor-watchman", "p4-changelist", "p4-prepare-changelist",
+    "p4-post-changelist", "p4-pre-submit", "post-index-change"))
+
+
+def _ganchos_da_pasta(pasta):
+    try:
+        return [os.path.join(pasta, n) for n in sorted(os.listdir(pasta))
+                if os.path.splitext(n.lower())[0] in _NOMES_DE_GANCHO and not n.endswith(".sample")][:64]
+    except OSError:
+        return []
+
+
+def _pastas_do_git(topo):
+    'As pastas de controle do repositório: «.git», ou, quando «.git» é ARQUIVO (worktree, submódulo), a pasta que o'
+
+    ponto = os.path.join(topo, ".git")
+    if os.path.isdir(ponto):
+        return [ponto]
+    achadas = []
+    try:
+        if os.path.isfile(ponto) and os.path.getsize(ponto) <= 4096:
+            with open(ponto, encoding="utf-8", errors="replace") as fh:
+                m = re.match(r"\s*gitdir:[ \t]*(.+?)\s*$", fh.read(), re.S)
+            d = _pasta_literal(_com_unidade_do_windows(m.group(1)), topo) if m else None
+            if d and os.path.isdir(d):
+                achadas.append(d)
+                comum = os.path.join(d, "commondir")
+                if os.path.isfile(comum) and os.path.getsize(comum) <= 4096:
+                    with open(comum, encoding="utf-8", errors="replace") as fh:
+                        c = _pasta_literal(_com_unidade_do_windows(fh.read().strip()), d)
+                    if c and os.path.isdir(c) and c != d:
+                        achadas.append(c)
+    except OSError:
+        pass
+    return achadas
+
+
 def _ganchos_do_git(pasta):
-    p = os.path.abspath(pasta or ".")
-    for _ in range(12):
-        ganchos = os.path.join(p, ".git", "hooks")
-        if os.path.isdir(ganchos):
-            try:
-                return [os.path.join(ganchos, n) for n in os.listdir(ganchos) if not n.endswith(".sample")][:16]
-            except OSError:
-                return []
-        acima = os.path.dirname(p)
-        if acima == p:
-            break
-        p = acima
-    return []
+    topo = _topo_do_repositorio(pasta)
+    achados = []
+    for d in (_pastas_do_git(topo) if topo else ()):
+        achados += _ganchos_da_pasta(os.path.join(d, "hooks"))
+    return achados
 
 
 
@@ -4916,29 +5501,663 @@ _EXECUTA_QUALQUER_ARQUIVO = frozenset((
     "busybox", "osascript", "wscript", "cscript", "mshta", "invoke-expression", "iex"))
 
 
-def _arquivos_citados(texto, pasta, raiz_p):
-    """Os arquivos (caminhos no disco) que o texto, como comando, cita ou faz executar."""
-    texto = _expandir_variaveis(texto, pasta, raiz_p)
+
+
+
+
+
+
+
+_OUTROS_SHELLS = ("ash", "mksh", "rbash", "csh", "tcsh", "yash", "oksh", "posh", "pdksh")
+_EXECUTA_QUALQUER_ARQUIVO = _EXECUTA_QUALQUER_ARQUIVO | frozenset(_OUTROS_SHELLS)
+_SHELL_QUE_LE_ARQUIVO = frozenset(("bash", "sh", "zsh", "dash", "ksh", "fish", "source", ".", "cmd", "pwsh",
+                                   "powershell") + _OUTROS_SHELLS)
+_LANCADOR_DE_PROGRAMA = frozenset(("sudo", "doas", "env", "nohup", "timeout", "setsid", "exec", "nice", "stdbuf",
+                                   "time", "command", "busybox", "xargs", "parallel", "ionice", "chrt", "taskset",
+                                   "flock", "watch", "wsl", "strace", "ltrace", "unbuffer", "caffeinate", "winpty",
+                                   "arch", "setarch", "chronic", "start-process", "saps", "start"))
+_TROCA_DE_PASTA = frozenset(("cd", "pushd", "set-location", "sl", "chdir", "push-location"))
+
+
+
+
+
+
+_PALAVRA_CHAVE_DO_SHELL = frozenset(("if", "then", "else", "elif", "do", "while", "until", "!", "{", "time", "builtin",
+                                     "command", "exec", "eval", "coproc", "function"))
+_PROGRAMA_QUE_IMPORTA = frozenset((
+    "bash", "sh", "zsh", "dash", "ksh", "fish", "source", "cmd", "pwsh", "powershell", "git", "find", "gfind", "make",
+    "gmake", "python", "python3", "py", "pythonw", "node", "deno", "bun", "perl", "ruby", "php", "lua", "rscript",
+    "tclsh", "osascript", "fd", "fdfind") + _OUTROS_SHELLS) | _TROCA_DE_PASTA
+_SO_CONSULTA = frozenset(("man", "which", "type", "whereis", "help", "where", "info", "tldr", "apt", "apt-get", "brew",
+                          "pip", "pip3", "winget", "choco", "scoop", "get-command", "gcm", "get-help", "apropos"))
+
+
+_VALOR_PADRAO_DA_VARIAVEL = _re_sob_demanda(r"\$\{[A-Za-z_]\w*:?[-=]([^{}$`\n]{0,400})\}")
+_PALAVRA_COM_CHAVES = _re_sob_demanda(r"(?<![$\w])[\w./~-]*\{[\w./~-]*(?:,[\w./~-]*)+\}[\w./~-]*")
+_ASPA_COLADA_NO_NOME = _re_sob_demanda(
+    r"(?<=[\w./~-])(['\"])([\w./~-]*)\1(?=[\w./~-])|(?<![\w=:,(\[{'\"])(['\"])([\w./~-]+)\3(?=[\w./~-])")
+_LE_PARA_A_SUBSTITUICAO = frozenset(("cat", "head", "tail", "sed", "awk", "tr", "get-content", "gc", "type", "base64",
+                                      "xxd", "curl", "wget", "tac", "rev", "cut", "grep", "more", "less"))
+_CMDLET_DE_LEITURA = frozenset((
+    "findstr", "where-object", "where", "?", "sort-object", "measure-object", "select-object", "select", "format-table",
+    "ft", "format-list", "fl", "out-string", "out-host", "out-null", "get-childitem", "gci", "get-item", "gi",
+    "test-path", "resolve-path", "get-filehash", "compare-object", "group-object", "convertfrom-json", "convertto-json",
+    "awk", "gawk", "sed", "gsed", "less", "more", "bat", "ag", "ack", "tee-object"))
+
+
+def _programa_efetivo(palavras):
+    '(palavras, índice, nome) do programa que o membro roda de fato; ver o comentário acima. As palavras voltam'
+
+    i, prog = _programa_do_membro(palavras)
+    for _ in range(8):
+        if prog is None:
+            return palavras, None, None
+        if prog not in _PALAVRA_CHAVE_DO_SHELL and prog not in _LANCADOR_DE_PROGRAMA:
+            break
+        j = i + 1
+        while j < len(palavras) and (
+                (palavras[j].startswith("-") and len(palavras[j]) > 1 and not re.match(r"-?\.{0,2}[\\/]", palavras[j]))
+                or re.fullmatch(r"[A-Za-z_]\w*=.*|\d+(?:[.,]\d+)?[smhd]?", palavras[j], re.S)):
+            j += 1
+        if j >= len(palavras):
+            return palavras, i, prog
+
+        if j + 1 < len(palavras) and j - 1 > i and palavras[j - 1].startswith("-") \
+                and _nome_de_programa(palavras[j]) not in _PROGRAMA_QUE_IMPORTA \
+                and (_nome_de_programa(palavras[j + 1]) in _PROGRAMA_QUE_IMPORTA
+                     or _nome_de_programa(palavras[j + 1]) in _LANCADOR_DE_PROGRAMA):
+            j += 1
+        if " " in palavras[j].strip() and len(palavras[j]) <= 4000:
+
+            palavras = palavras[:j] + palavras[j].split() + palavras[j + 1:]
+        i, prog = j, _nome_de_programa(palavras[j])
+
+
+    if prog in _PROGRAMA_QUE_IMPORTA or prog in _PROG_QUE_NAO_EXECUTA or prog in _SO_CONSULTA \
+            or prog in _EXECUTA_QUALQUER_ARQUIVO or prog in (".", "popd", "pop-location") \
+            or prog in _SO_TEXTO_OU_LEITURA or prog in _CMDLET_DE_LEITURA:
+        return palavras, i, prog
+    planas = []
+    for p in palavras[i + 1:i + 13]:
+        planas += p.split() if (" " in p or "\t" in p) else [p]
+    for k, p in enumerate(planas[:16]):
+        if not p.startswith("-") and _nome_de_programa(p) in _PROGRAMA_QUE_IMPORTA:
+
+            return palavras[:i + 1] + planas, i + 1 + k, _nome_de_programa(p)
+    return palavras, i, prog
+_INTERPRETE_DE_ARQUIVO = _re_sob_demanda(r"python[\d.]*w?|py|node|deno|bun|perl|ruby|php|lua|rscript|tclsh|osascript")
+_CD_POR_SUBSTITUICAO = _re_sob_demanda(
+    r"(?:^|[\s;&|(])(?:cd|pushd|set-location|sl|chdir)\s+(?:-\w+\s+)*[\"']?(?:\$\(|`|<\()", re.I)
+_TOPO_DO_GIT = _re_sob_demanda(r"\$\(\s*git\s+rev-parse\s+--show-toplevel\s*\)|`\s*git\s+rev-parse\s+--show-toplevel\s*`")
+
+_GIT_QUE_DISPARA_GANCHO = _re_sob_demanda(
+    r"(?<![\w.-])(?:commit|merge|pull|push|rebase|checkout|switch|am|cherry-pick|revert|clone|worktree|gc|fetch|"
+    r"reset|stash)(?![\w.-])", re.I)
+_GIT_HOOKSPATH_NA_OPCAO = _re_sob_demanda(r"core\.hookspath=(.*)", re.I | re.S)
+_GIT_HOOKSPATH_NO_CONFIG = _re_sob_demanda(
+    r"\bgit\b[^;&|\n]*?\bconfig\b[^;&|\n]*?\bcore\.hookspath[ \t]+(\"[^\"\n]*\"|'[^'\n]*'|[^\s;&|]+)", re.I)
+_GIT_HOOKSPATH_NO_ARQUIVO = _re_sob_demanda(r"^[ \t]*hookspath[ \t]*=[ \t]*(.+?)[ \t]*$", re.I | re.M)
+_GIT_CHAVE_NO_AMBIENTE = _re_sob_demanda(r"\bGIT_CONFIG_KEY_(\d+)=[\"']?core\.hookspath\b", re.I)
+_GIT_ALIAS_QUE_EXECUTA = _re_sob_demanda(r"\balias\.[\w-]+=\s*[\"']?!([^\"'\n]+)", re.I)
+_PASTA_INCERTA = _re_sob_demanda(r"[$`%*?]|^$")
+
+
+
+
+
+
+
+_UNIDADE_DO_GIT_BASH = _re_sob_demanda(r"(?<![\w.:/\\~$%}*?\])+-])/(?:(?:cygdrive|mnt)/)?([A-Za-z])/(?=[^\s/\"'])")
+_UNIDADES_VISTAS = {}
+
+
+def _unidade_existe(letra):
+    letra = letra.lower()
+    if letra not in _UNIDADES_VISTAS:
+        try:
+            _UNIDADES_VISTAS[letra] = os.path.isdir(letra + ":\\")
+        except (OSError, ValueError):
+            _UNIDADES_VISTAS[letra] = False
+    return _UNIDADES_VISTAS[letra]
+
+
+_UNIDADE_PELA_REDE_LOCAL = _re_sob_demanda(r"(?i)[\\/]{2}(?:localhost|127\.0\.0\.1)[\\/]([a-z])\$(?=[\\/])")
+
+
+def _com_unidade_do_windows(texto):
+    texto = str(texto or "")
+    if os.name != "nt" or ("/" not in texto and "\\" not in texto):
+        return texto
+    if "$" in texto and ("localhost" in texto.lower() or "127.0.0.1" in texto):
+
+        texto = _UNIDADE_PELA_REDE_LOCAL.sub(lambda m: m.group(1) + ":", texto)
+    if "/" not in texto:
+        return texto
+    return _UNIDADE_DO_GIT_BASH.sub(
+        lambda m: m.group(1) + ":/" if _unidade_existe(m.group(1)) else m.group(0), texto)
+
+
+
+
+_PASTA_DO_PROPRIO_SCRIPT = _re_sob_demanda(
+    r"\$\(\s*(?:cd\s+(?:--\s+)?)?\"?\$\(\s*dirname\s+(?:--\s+)?\"?\$(?:0|\{0\}|\{BASH_SOURCE(?:\[0\])?\}|BASH_SOURCE)\"?\s*\)\"?"
+    r"\s*(?:&&|;)\s*pwd(?:\s+-P)?\s*\)"
+    r"|\$\(\s*dirname\s+(?:--\s+)?\"?\$(?:0|\{0\}|\{BASH_SOURCE(?:\[0\])?\}|BASH_SOURCE)\"?\s*\)"
+    r"|`\s*dirname\s+(?:--\s+)?\"?\$(?:0|\{0\})\"?\s*`|\$\{0%/\*\}|\$\{BASH_SOURCE(?:\[0\])?%/\*\}")
+
+
+def _topo_do_repositorio(pasta):
+    p = os.path.abspath(pasta or ".")
+    for _ in range(12):
+        if os.path.exists(os.path.join(p, ".git")):
+            return p
+        acima = os.path.dirname(p)
+        if acima == p:
+            break
+        p = acima
+    return None
+
+
+def _arquivos_da_pasta(pasta, prefixo=""):
+    try:
+        return [os.path.join(pasta, n) for n in sorted(os.listdir(pasta))
+                if not n.endswith(".sample") and n.startswith(prefixo)][:16]
+    except OSError:
+        return []
+
+
+def _pasta_seguinte(arg, corrente, pasta):
+    """A pasta depois de «cd arg»; None quando o destino não dá para saber (variável, substituição, curinga)."""
+    arg = os.path.expanduser(str(arg or "").strip("\"'"))
+    if arg == "-":
+        return pasta
+    if _PASTA_INCERTA.search(arg):
+        return None
+    if os.path.isabs(arg) or re.match(r"[A-Za-z]:[\\/]", arg):
+        return os.path.normpath(arg)
+    return os.path.normpath(os.path.join(corrente or pasta, arg))
+
+
+def _troca_de_pasta_do_membro(palavras, i, prog):
+    """As palavras do «cd» do membro (sem o verbo), ou None: o próprio membro, ou o começo do texto de «bash -c»."""
+    if prog in _TROCA_DE_PASTA:
+        return palavras[i + 1:]
+    opcoes = _SHELL_INLINE.get(prog)
+    if opcoes:
+        for k in range(i + 1, len(palavras) - 1):
+            if palavras[k].lower() in opcoes and palavras[k + 1].lower() in _TROCA_DE_PASTA:
+                return palavras[k + 2:]
+    return None
+
+
+def _nome_de_programa(palavra):
+    nome = re.split(r"[\\/]", palavra)[-1].lower()
+    return nome[:-4] if nome.endswith(".exe") else nome
+
+
+def _arquivo_que_o_membro_roda(palavras, i):
+    'O arquivo que o membro manda executar: o operando do shell ou do interpretador (depois dos lançadores), ou o'
+
+    j = i
+    while j < len(palavras):
+        nome = _nome_de_programa(palavras[j])
+        if nome in _LANCADOR_DE_PROGRAMA or (j > i and (palavras[j].startswith("-")
+                                                         or re.fullmatch(r"[A-Za-z_]\w*=.*|\d+[smhd]?", palavras[j]))):
+            j += 1
+            continue
+        break
+    if j >= len(palavras):
+        return None
+    nome = _nome_de_programa(palavras[j])
+    if nome in _SHELL_QUE_LE_ARQUIVO or _INTERPRETE_DE_ARQUIVO.fullmatch(nome):
+        for p in palavras[j + 1:]:
+            if p.lower() in ("-c", "-e", "-m", "-command", "/c", "/k", "-"):
+                return None
+            if not p.startswith("-"):
+                return p
+        return None
+    return palavras[j] if re.match(r"\.{1,2}[\\/]", palavras[j]) else None
+
+
+
+
+
+
+
+
+_GIT_CHAVE_QUE_EXECUTA = _re_sob_demanda(
+    r"core\.(?:pager|editor|fsmonitor|sshcommand|askpass|gitproxy)|sequence\.editor|diff\.external|"
+    r"diff\..+\.(?:textconv|command)|merge\..+\.driver|mergetool\..+\.cmd|difftool\..+\.cmd|"
+    r"filter\..+\.(?:clean|smudge|process)|credential\.(?:.+\.)?helper|pager\.[\w-]+|gpg\.(?:\w+\.)?program|"
+    r"alias\.[\w-]+|uploadpack\.packobjectshook", re.I)
+_GIT_AMBIENTE_QUE_EXECUTA = frozenset(("git_editor", "git_sequence_editor", "git_pager", "git_ssh_command", "git_ssh",
+                                       "git_askpass", "git_external_diff", "git_proxy_command", "editor", "visual",
+                                       "pager", "ssh_askpass"))
+_GIT_ATRIBUICAO = _re_sob_demanda(
+    r"(?<![\w$])(GIT_\w+|EDITOR|VISUAL|PAGER|SSH_ASKPASS|HOME|USERPROFILE|XDG_CONFIG_HOME)="
+    r"(\"[^\"\n]*\"|'[^'\n]*'|[^\s;&|]*)", re.I)
+
+_GIT_CHAVE_GRAVADA = _re_sob_demanda(
+    r"\bgit\b[^;&|\n]*?\bconfig\b[^;&|\n]*?[ \t][\"']?((?:alias|core|sequence|diff|merge|mergetool|difftool|filter|"
+    r"credential|pager|gpg|uploadpack)\.[\w.*/:-]+)[\"']?[ \t]+(\"[^\"\n]*\"|'[^'\n]*'|[^\s;&|]+)", re.I)
+
+_MAX_FUNDO_DO_GIT = 3
+_GIT_CHAVE_DE_ARQUIVO = frozenset(("pager", "editor", "fsmonitor", "sshcommand", "askpass", "gitproxy", "external",
+                                   "textconv", "driver", "clean", "smudge", "process", "helper", "program", "cmd"))
+_GIT_LINHA_DE_CONFIG = _re_sob_demanda(
+    r"(?:^|(?<=\]))[ \t]*(?:\[([^\]\n]*)\]|([A-Za-z][\w.-]*)[ \t]*=[ \t]*(.*?)[ \t]*$)", re.M)
+
+
+def _pasta_literal(valor, ancora):
+    """A pasta escrita num arquivo de configuração do git: o git não expande «$» nem «%» (é nome literal), só «~»."""
+    valor = os.path.expanduser(str(valor or "").strip("\"'"))
+    if not valor:
+        return None
+    if os.path.isabs(valor) or re.match(r"[A-Za-z]:[\\/]", valor):
+        return os.path.normpath(valor)
+    return os.path.normpath(os.path.join(ancora or ".", valor))
+
+
+def _config_do_git(arquivo, ancora, memo, fundo=0):
+    '(pastas de gancho, comandos, apelidos) que um arquivo de configuração do git manda executar, com o [include]'
+
+    arquivo = os.path.normpath(arquivo)
+    if arquivo in memo:
+        return memo[arquivo]
+    memo[arquivo] = ([], [], [])
+    pastas, comandos, apelidos = [], [], []
+    try:
+        if os.path.isfile(arquivo) and os.path.getsize(arquivo) <= (256 << 10) and len(memo) <= 24:
+            with open(arquivo, encoding="utf-8", errors="replace") as fh:
+                texto = fh.read()
+            secao = ""
+            for m in _GIT_LINHA_DE_CONFIG.finditer(texto):
+                if m.group(1) is not None:
+                    secao = m.group(1).strip().lower()
+                    continue
+                chave, valor = m.group(2).lower(), m.group(3).strip().strip("\"'")
+                if chave == "hookspath":
+                    d = _pasta_literal(_com_unidade_do_windows(valor), ancora)
+                    if d:
+                        pastas.append(d)
+                elif chave == "path" and secao.startswith("include") and fundo < 3:
+                    inc = _pasta_literal(_com_unidade_do_windows(valor), os.path.dirname(arquivo))
+                    if inc:
+                        p2, c2, a2 = _config_do_git(inc, ancora, memo, fundo + 1)
+                        pastas += p2
+                        comandos += c2
+                        apelidos += a2
+                elif secao == "alias":
+                    if valor.startswith("!"):
+                        apelidos.append((chave, valor.lstrip("!")))
+                elif chave in _GIT_CHAVE_DE_ARQUIVO:
+                    comandos.append(valor.lstrip("!"))
+    except OSError:
+        pass
+    memo[arquivo] = (pastas, comandos, apelidos)
+    return memo[arquivo]
+
+
+def _ganchos_configurados_do_git(membro, palavras, i, texto, pasta, extra, fundo=0):
+    'Os arquivos que o git executa por configuração (ver o comentário acima). O gancho ou a chave que não dá para'
+
+    achados, pastas, comandos, arquivos, repos, incerta = [], [], [], [], [], False
+    resto = palavras[i + 1:]
+
+    if any((" " in p or "\t" in p) and re.search(r"(?:^|\s)(?:-c\s|--config)", p) for p in resto[:24]):
+        resto = [q for p in resto for q in (p.split() if re.search(r"(?:^|\s)(?:-c\s|--config)", p) else [p])]
+    ambiente = {}
+    for m in _GIT_ATRIBUICAO.finditer(texto):
+        ambiente[m.group(1).upper()] = m.group(2).strip("\"'")
+
+    def chave_valor(par):
+        nonlocal incerta
+        chave, _sep, valor = par.partition("=")
+        chave, valor = chave.strip("\"'").lower(), valor.strip("\"'")
+        if chave == "core.hookspath":
+            pastas.append(valor)
+        elif chave == "include.path" or (chave.startswith("includeif.") and chave.endswith(".path")):
+            arquivos.append(valor)
+        elif _GIT_CHAVE_QUE_EXECUTA.fullmatch(chave):
+            comandos.append(valor.lstrip("!"))
+
+    k, corrente = 0, pasta
+    while k < len(resto):
+        p = resto[k]
+        seguinte = resto[k + 1] if k + 1 < len(resto) else ""
+        if p == "-c" and seguinte:
+
+            if seguinte.endswith("=") and k + 2 < len(resto):
+                seguinte += resto[k + 2]
+            chave_valor(seguinte)
+            k += 1
+        elif p.startswith("-c") and "=" in p and len(p) > 2:
+            chave_valor(p[2:])
+        elif p.lower() == "--config" and seguinte:
+            chave_valor(seguinte)
+            k += 1
+        elif p.lower().startswith("--config=") and p.count("=") > 1:
+            chave_valor(p.split("=", 1)[1])
+        elif p in ("--exec", "-x", "--extcmd", "--upload-pack", "--receive-pack") and seguinte:
+            comandos.append(seguinte)
+        elif p.startswith(("--exec=", "--extcmd=", "--upload-pack=", "--receive-pack=")):
+            comandos.append(p.split("=", 1)[1] or seguinte)
+        elif (p == "run" and k and resto[k - 1] == "bisect") or (p == "foreach" and "submodule" in resto[:k]):
+            comandos.append(" ".join(q for q in resto[k + 1:] if not q.startswith("--")))
+            break
+        elif p == "-C" and seguinte:
+            corrente = _pasta_seguinte(seguinte, corrente, pasta) or corrente
+            repos.append(corrente)
+            k += 1
+        elif p.lower().startswith("--config-env"):
+            par = p.split("=", 1)[1] if "=" in p else seguinte
+            chave, _sep, nome = par.partition("=")
+            valor = ambiente.get(nome.upper())
+            if valor is None:
+                valor = _valor_do_ambiente(nome)
+            if valor is None:
+                incerta = incerta or chave.lower() in ("core.hookspath", "include.path") \
+                    or bool(_GIT_CHAVE_QUE_EXECUTA.fullmatch(chave))
+            else:
+                chave_valor(chave + "=" + valor)
+        elif p.lower() == "--exec-path" and seguinte:
+            achados += _arquivos_da_pasta(os.path.expanduser(seguinte), "git-")
+        elif p.lower().startswith("--exec-path="):
+            achados += _arquivos_da_pasta(os.path.expanduser(p.split("=", 1)[1].strip("\"'")), "git-")
+        elif p.lower() == "--git-dir" and seguinte:
+            repos.append(seguinte)
+        elif p.lower().startswith("--git-dir="):
+            repos.append(p.split("=", 1)[1])
+        k += 1
+    for m in _GIT_HOOKSPATH_NO_CONFIG.finditer(texto):
+        pastas.append(m.group(1))
+    for m in _GIT_CHAVE_GRAVADA.finditer(texto) if "config" in texto else ():
+        chave, valor = m.group(1).lower(), m.group(2).strip("\"'")
+        if _GIT_CHAVE_QUE_EXECUTA.fullmatch(chave) and (not chave.startswith("alias.") or valor.startswith("!")):
+            comandos.append(valor.lstrip("!"))
+    casas = []
+    for nome, valor in ambiente.items():
+        baixo = nome.lower()
+        if baixo in ("home", "userprofile", "xdg_config_home"):
+
+            d = _pasta_seguinte(valor, pasta, pasta)
+            if d:
+                casas.append((os.path.join(d, "git", "config") if baixo.startswith("xdg") else
+                              os.path.join(d, ".gitconfig"), d))
+            continue
+        mk = re.fullmatch(r"git_config_key_(\d+)", baixo)
+        if mk:
+            chave_valor(valor + "=" + ambiente.get("GIT_CONFIG_VALUE_" + mk.group(1), ""))
+        elif baixo in ("git_config_global", "git_config_system", "git_config"):
+            arquivos.append(valor)
+        elif baixo == "git_config_parameters":
+            pares = re.findall(r"([\w.-]+)=([^'\"]*)", valor)
+            for chave, v in pares:
+                chave_valor(chave + "=" + v)
+            incerta = incerta or (not pares and bool(valor))
+        elif baixo == "git_exec_path":
+            achados += _arquivos_da_pasta(os.path.expanduser(valor), "git-")
+        elif baixo == "git_dir":
+            repos.append(valor)
+        elif baixo in _GIT_AMBIENTE_QUE_EXECUTA and valor:
+            comandos.append(valor)
+    for m in _GIT_ALIAS_QUE_EXECUTA.finditer(membro):
+        comandos.append(m.group(1))
+    memo = extra.setdefault("git", {}) if extra is not None else {}
+    topo = _topo_do_repositorio(pasta)
+    casa = os.path.expanduser("~")
+    lidos = []
+    for d in (_pastas_do_git(topo) if topo else ()):
+        lidos += [(os.path.join(d, "config"), topo), (os.path.join(d, "config.worktree"), topo)]
+    lidos += [(os.path.join(casa, ".gitconfig"), casa), (os.path.join(casa, ".config", "git", "config"), casa)]
+    lidos += casas[:4]
+    for r in repos[:8]:
+        d = _pasta_seguinte(r, pasta, pasta)
+        if d is None:
+            continue
+
+        t = _topo_do_repositorio(d)
+        if t:
+            lidos += [(os.path.join(g, "config"), t) for g in _pastas_do_git(t)]
+            achados += _ganchos_do_git(t)
+        lidos.append((os.path.join(d, "config"), os.path.dirname(d)))
+        achados += _ganchos_da_pasta(os.path.join(d, "hooks"))
+    for valor in arquivos[:8]:
+        d = _pasta_seguinte(valor, topo or pasta, topo or pasta)
+        if d is None:
+            incerta = True
+        else:
+            lidos.append((d, topo or pasta))
+
+
+
+    chamados = {p.lower() for p in resto[:12] if not p.startswith("-")}
+    for arq, ancora in lidos:
+        p2, c2, a2 = _config_do_git(arq, ancora, memo)
+        for d in p2:
+            achados += _ganchos_da_pasta(d)
+        comandos += c2
+        comandos += [cmd for nome, cmd in a2 if nome in chamados]
+    for valor in pastas:
+        d = _pasta_seguinte(valor, topo or pasta, topo or pasta)
+        if d is None:
+            incerta = True
+        else:
+            achados += _ganchos_da_pasta(d)
+
+
+    ja_lidos = extra.setdefault("git_cmds", set()) if extra is not None else set()
+    for cmd in list(dict.fromkeys(comandos))[:16]:
+        if cmd and cmd.lower() not in ("true", "false", "cat", "less", "more", ":") \
+                and fundo < _MAX_FUNDO_DO_GIT and (cmd, pasta) not in ja_lidos:
+            ja_lidos.add((cmd, pasta))
+            achados += _arquivos_citados(cmd, pasta, None, extra, fundo + 1)
+
+
+    if incerta and extra is not None:
+        extra["opaco"] = True
+    return achados
+
+
+_COMANDO_COLADO_NA_ENTRADA = _re_sob_demanda(r"(?:^|(?<=[\s;&|(]))([A-Za-z_][\w.-]*)<(?=[\w./~'\"])")
+_PYTHON_PROG = _re_sob_demanda(r"python[\d.]*|py|python3w?|pythonw")
+
+
+_BLOCO_DE_FILTRO = _re_sob_demanda(
+    r"((?:^|[|;\n])[ \t]*(?:where-object|where|\?))[ \t]*\{(?:[ \t]|\$_(?:\.\w+)*|\d+|'[^'\n]{0,200}'|\"[^\"$`\n]{0,200}\"|"
+    r"-(?:[ci]?(?:not)?(?:match|like|eq|ne|gt|ge|lt|le|contains|in)|and|or|not)(?![\w-]))*\}", re.I)
+
+
+def _arquivos_citados(texto, pasta, raiz_p, extra=None, fundo=0):
+    'Os arquivos (caminhos no disco) que o texto, como comando, cita ou faz executar. `extra` (dicionário'
+
+
+
+    if "${" in texto:
+
+        texto = _VALOR_PADRAO_DA_VARIAVEL.sub(lambda m: m.group(1), texto)
+    texto = _com_unidade_do_windows(_expandir_variaveis(texto, pasta, raiz_p))
+    if "{" in texto and len(texto) <= (64 << 10):
+
+
+        texto = _BLOCO_DE_FILTRO.sub(lambda m: m.group(1) + " { }", texto)
+    if "{" in texto and "," in texto and len(texto) <= (64 << 10):
+
+        texto = _PALAVRA_COM_CHAVES.sub(lambda m: " ".join(_abre_chaves(m.group(0))), texto)
+    if ("'" in texto or '"' in texto) and len(texto) <= (64 << 10):
+
+        for _ in range(2):
+            texto = _ASPA_COLADA_NO_NOME.sub(lambda m: m.group(2) or m.group(4) or "", texto)
+    if "<" in texto:
+        texto = _COMANDO_COLADO_NA_ENTRADA.sub(r"\1 < ", texto)
+    if "rev-parse" in texto:
+        topo = _topo_do_repositorio(pasta)
+        if topo:
+            texto = _TOPO_DO_GIT.sub(lambda _m: topo.replace("\\", "/"), texto)
+    if "\\(" in texto and "find" in texto:
+
+
+        texto = re.sub(r"(?<=\s)\\[()](?=\s)", " ", texto)
     achados, toks_vistos = [], set()
-    for membro, sub, _pipe in dict.fromkeys(_membros(texto)):
+    corrente, cd_por_substituicao = pasta, bool(_CD_POR_SUBSTITUICAO.search(texto))
+    anterior = pasta
+    lidos, vistos_m, tem_executor, tem_iex = [], set(), None, None
+    for membro, sub, pipe in _membros(texto):
         simples = not _SINTAXE_DE_TOKEN.search(membro)
         palavras = membro.split() if simples else _palavras(membro)
-        i, prog = _programa_do_membro(palavras)
-        if prog is not None and not sub and re.fullmatch(r"python[\d.]*|py|python3w?|pythonw", prog) \
-                and _script_do_rito(palavras, i, raiz_p, pasta):
+        if palavras and palavras[0] in ("echo", "printf"):
+            i, prog = 0, palavras[0]
+        else:
+            palavras, i, prog = _programa_efetivo(palavras)
+        lidos.append((membro, sub, pipe, simples, palavras, i, prog))
+    for n, (membro, sub, pipe, simples, palavras, i, prog) in enumerate(lidos):
+        if (membro, sub, pipe) in vistos_m and prog not in _TROCA_DE_PASTA and prog not in ("popd", "pop-location"):
             continue
-        if prog == "git" and not any(p.startswith(("-c", "--config", "--exec-path")) for p in palavras[i + 1:]):
+        vistos_m.add((membro, sub, pipe))
+
+
+        prox = lidos[n + 1][6] if pipe and n + 1 < len(lidos) else None
+        alimenta = prox is not None and (prox in _SHELL_QUE_LE_ARQUIVO or bool(_INTERPRETE_DE_ARQUIVO.fullmatch(prox)))
+
+
+
+        if not alimenta and pipe:
+            k = n
+            while k + 1 < len(lidos) and lidos[k][2] and k - n < 6:
+                k += 1
+                if lidos[k][6] in _SHELL_QUE_LE_ARQUIVO:
+                    alimenta = True
+                    break
+        entrada_colada = sub and prog is None and membro.lstrip().startswith("<")
+        if not alimenta and (entrada_colada or (prog in _LE_PARA_A_SUBSTITUICAO and (sub or tem_iex is None or tem_iex))):
+            if tem_executor is None:
+                tem_executor = any(l[6] in _SHELL_QUE_LE_ARQUIVO or l[6] in ("eval", "exec", "iex", "invoke-expression")
+                                   for l in lidos)
+                tem_iex = any(l[6] in ("iex", "invoke-expression") for l in lidos)
+            alimenta = tem_iex or (tem_executor and bool(sub))
+            if alimenta and entrada_colada and extra is not None:
+                w = membro.strip().lstrip("<").strip().strip("\"'")
+                if w and len(w) <= 1024 and not _PASTA_INCERTA.search(w):
+                    proprios = [os.path.join(b, os.path.expanduser(w)) for b in dict.fromkeys((pasta, corrente)) if b]
+                    achados += proprios
+                    extra.setdefault("de_shell", set()).update(proprios)
+
+        troca = _troca_de_pasta_do_membro(palavras, i, prog) if prog in _TROCA_DE_PASTA or prog in _SHELL_INLINE else None
+        if troca is not None:
+            args = [a for a in troca if not a.startswith("-") or a == "-"]
+            if len(args) > 1 and re.fullmatch(r"/[a-zA-Z]", args[0]):
+                args = args[1:]
+            if not args:
+
+                corrente = None if cd_por_substituicao else (
+                    pasta if prog in ("pushd", "popd", "push-location") else os.path.expanduser("~"))
+            elif args[0] == "-":
+                corrente, anterior = anterior, corrente
+            else:
+                anterior, corrente = corrente, _pasta_seguinte(args[0], corrente, pasta)
+        elif prog in ("popd", "pop-location"):
+            corrente = pasta
+
+
+
+
+        local = corrente
+        if i and prog not in _TROCA_DE_PASTA:
+            for k in range(i):
+                if palavras[k] in ("-C", "--chdir", "-D", "--chdir-to") and k + 1 < i:
+                    local = _pasta_seguinte(palavras[k + 1], corrente, pasta)
+                elif palavras[k].startswith("--chdir="):
+                    local = _pasta_seguinte(palavras[k].split("=", 1)[1], corrente, pasta)
+        de_shell = None
+
+
+        incerto = prog is not None and i is not None and palavras[i][:1] in ("$", "`")
+        inline_executa = prog is not None and bool(_INTERPRETE_DE_ARQUIVO.fullmatch(prog)) \
+            and any(p in ("-c", "-e", "-r") for p in palavras[i + 1:i + 4]) and bool(_PRIMITIVA_QUE_EXECUTA.search(membro))
+        if extra is not None and (prog in _SHELL_QUE_LE_ARQUIVO or alimenta or incerto or inline_executa):
+            de_shell = extra.setdefault("de_shell", set())
+        if prog is not None and not sub and _PYTHON_PROG.fullmatch(prog) \
+                and _script_do_rito(palavras, i, raiz_p, pasta) \
+                and (not local or local == pasta or _script_do_rito(palavras, i, raiz_p, local)):
+            continue
+
+
+        if i is not None and extra is not None and re.search(r"[\\/]", palavras[i]) and len(palavras[i]) <= 1024 \
+                and not _PASTA_INCERTA.search(palavras[i]):
+            w = os.path.expanduser(palavras[i])
+            if os.path.isabs(w) or re.match(r"[A-Za-z]:[\\/]", w):
+                proprios = [w]
+            else:
+                proprios = [os.path.join(b, w) for b in dict.fromkeys((pasta, local)) if b]
+            achados += proprios
+            if not re.search(r"\.(?:exe|com|dll|py|pyw|js|mjs|cjs|ts|rb|pl|php|lua)$", w.lower()):
+                extra.setdefault("de_shell", set()).update(proprios)
+        if prog == "git":
+
             achados += _ganchos_do_git(pasta)
-            continue
-        if prog == "find" and any(p in ("-exec", "-execdir", "-ok", "-okdir") for p in palavras[i + 1:]):
-            achados += _alvos_do_find(palavras, i, pasta)
+            if local and local != pasta:
+                achados += _ganchos_do_git(local)
+            achados += _ganchos_configurados_do_git(membro, palavras, i, texto, local or pasta, extra, fundo)
+            if not any(p.startswith(("-c", "--config", "--exec-path")) for p in palavras[i + 1:]):
+                continue
+        elif fundo < _MAX_FUNDO_DO_GIT and (prog in _SHELL_INLINE or prog == "eval") and "git" in membro:
+
+
+            opcoes = _SHELL_INLINE.get(prog) or ()
+            for k in range(i + 1, len(palavras)):
+                if prog == "eval" or palavras[k].lower() in opcoes:
+                    dentro = palavras[k:] if prog == "eval" else palavras[k + 1:k + 2] if prog != "cmd" else palavras[k + 1:]
+                    dentro = " ".join(dentro)
+                    if re.search(r"(?<![\w.-])git(?:\.exe)?\s", dentro):
+                        achados += _arquivos_citados(dentro, local or pasta, raiz_p, extra, fundo + 1)
+                    break
+        if prog in ("find", "gfind") and (alimenta or any(p in ("-exec", "-execdir", "-ok", "-okdir") for p in palavras[i + 1:])):
+            do_find = _alvos_do_find(palavras, i, local or pasta)
+            achados += do_find
+            if alimenta and de_shell is not None:
+                de_shell.update(do_find)
+
+
+            recorte = None
+            for p in palavras[i + 1:] + [";"]:
+                if recorte is not None and p in (";", "\\;", "\\", "+", "-exec", "-execdir", "-ok", "-okdir"):
+                    if recorte and fundo < 6:
+                        achados += _arquivos_citados(" ".join(recorte), local or pasta, raiz_p, extra, fundo + 1)
+                    recorte = None
+                if p in ("-exec", "-execdir", "-ok", "-okdir"):
+                    recorte = []
+                elif recorte is not None and p != "{}":
+                    recorte.append(p)
+        if prog in ("fd", "fdfind"):
+
+            for k in range(i + 1, len(palavras) - 1):
+                if palavras[k] in ("-x", "-X", "--exec", "--exec-batch") and fundo < 6:
+                    achados += _arquivos_citados(" ".join(p for p in palavras[k + 1:] if p != "{}"), local or pasta,
+                                                 raiz_p, extra, fundo + 1)
+                    break
         if prog in ("make", "gmake"):
-            achados += [os.path.join(pasta, n) for n in ("Makefile", "makefile", "GNUmakefile")]
-        if prog is not None and re.fullmatch(r"python[\d.]*|py|python3w?|pythonw", prog):
+            pastas_make = [local or pasta]
+            for k in range(i + 1, len(palavras)):
+                p = palavras[k]
+                d = palavras[k + 1] if p in ("-C", "--directory") and k + 1 < len(palavras) else (
+                    p.split("=", 1)[1] if p.startswith("--directory=") else (p[2:] if re.match(r"-C.", p) else None))
+                if d:
+                    d = _pasta_seguinte(d, pastas_make[-1], pasta)
+                    if d:
+                        pastas_make.append(d)
+            achados += [os.path.join(d, nome) for d in pastas_make[-1:] for nome in ("Makefile", "makefile", "GNUmakefile")]
+        if prog is not None and _PYTHON_PROG.fullmatch(prog):
             for k in range(i + 1, len(palavras) - 1):
                 if palavras[k] == "-m":
                     mod = palavras[k + 1].replace(".", os.sep)
-                    achados += [os.path.join(pasta, mod + ".py"), os.path.join(pasta, mod, "__main__.py")]
+                    bases = [pasta] + ([local] if local and local != pasta else [])
+                    mp = re.search(r"(?<![\w$])PYTHONPATH=[\"']?([^\s\"';&|]+)", membro)
+                    if mp:
+                        bases += [_pasta_seguinte(d, local or pasta, pasta) for d in re.split(r"[;]|:(?![\\/])", mp.group(1))[:4]]
+                    for b in bases:
+                        if b:
+                            achados += [os.path.join(b, mod + ".py"), os.path.join(b, mod, "__main__.py")]
 
 
         if simples:
@@ -4961,18 +6180,27 @@ def _arquivos_citados(texto, pasta, raiz_p):
                 continue
             toks_vistos.add((prog, tok))
             tok = os.path.expanduser(tok)
-            if prog not in _EXECUTA_QUALQUER_ARQUIVO and not copia_para_executavel and (
+            if prog not in _EXECUTA_QUALQUER_ARQUIVO and not copia_para_executavel and not alimenta and not incerto and (
                     tok.lower().endswith(_EXT_DE_DADOS_CITADOS)
                                                            or any(ch in tok for ch in "*?[")):
                 continue
-            alvo = tok if os.path.isabs(tok) or re.match(r"[A-Za-z]:[\\/]", tok) else os.path.join(pasta, tok)
-            if any(ch in tok for ch in "*?["):
-                try:
-                    achados += glob.glob(alvo)[:16]
-                except (OSError, re.error):
-                    pass
-            else:
-                achados.append(alvo)
+            relativo = not (os.path.isabs(tok) or re.match(r"[A-Za-z]:[\\/]", tok))
+            alvos = [os.path.join(pasta, tok) if relativo else tok]
+            if relativo and local and local != pasta:
+                alvos.append(os.path.join(local, tok))
+            if "{" in tok and "," in tok:
+                alvos = [f for a in alvos for f in _abre_chaves(a)][:16]
+            for alvo in alvos:
+                if any(ch in tok for ch in "*?["):
+                    try:
+                        casados = glob.glob(alvo)[:16]
+                    except (OSError, re.error):
+                        casados = []
+                else:
+                    casados = [alvo]
+                achados += casados
+                if de_shell is not None:
+                    de_shell.update(casados)
     return achados
 
 
@@ -5075,14 +6303,24 @@ def _existe_arquivo(c, pastas):
     return os.path.isfile(c)
 
 
-def _executa_script_que_mexe(comando, cwd_orig, raiz_p, base, marcas, home, cwd, estado=None, fundo=0):
+def _executa_script_que_mexe(comando, cwd_orig, raiz_p, base, marcas, home, cwd, estado=None, fundo=0, de_comando=True):
     if estado is None:
-        estado = {"vistos": set(), "arquivos": 0, "bytes": 0, "pastas": {}, "testados": set()}
+        estado = {"vistos": set(), "arquivos": 0, "bytes": 0, "pastas": {}, "testados": set(), "de_shell": set(),
+                  "git": {}}
     pasta = cwd_orig or os.getcwd()
-    if fundo > _MAX_FUNDO_SCRIPT or _comando_inofensivo(_caminho_normal(comando), raiz_p, _caminho_normal(pasta)):
+    if _comando_inofensivo(_caminho_normal(comando), raiz_p, _caminho_normal(pasta)):
+        return False
+    if fundo and de_comando and "$" in comando or "`" in comando and fundo and de_comando:
+        comando = _PASTA_DO_PROPRIO_SCRIPT.sub(".", comando)
+    if fundo > _MAX_FUNDO_SCRIPT and not de_comando:
         return False
     candidatos = []
-    for c in _arquivos_citados(comando, pasta, raiz_p):
+    citados = _arquivos_citados(comando, pasta, raiz_p, estado)
+
+
+    if estado.pop("opaco", False) and (fundo == 0 or "core.hookspath" in comando.lower()):
+        return True
+    for c in citados:
         try:
             if c in estado["testados"]:
                 continue
@@ -5097,6 +6335,10 @@ def _executa_script_que_mexe(comando, cwd_orig, raiz_p, base, marcas, home, cwd,
             candidatos.append((os.path.getsize(c), c))
         except (OSError, ValueError):
             continue
+    if fundo > _MAX_FUNDO_SCRIPT:
+
+
+        return bool(candidatos)
     for tamanho, c in sorted(candidatos):
         if estado["arquivos"] >= _ORCAMENTO_ARQUIVOS or estado["bytes"] >= _ORCAMENTO_BYTES:
             break
@@ -5109,24 +6351,42 @@ def _executa_script_que_mexe(comando, cwd_orig, raiz_p, base, marcas, home, cwd,
         estado["arquivos"] += 1
         estado["bytes"] += len(texto)
         exame = _caminho_normal(_janelas_de_exame(texto, (base, marcas, raiz_p, cwd)))
-        if exame and (_alvo_comando(exame, raiz_p, base, marcas, home, cwd) or _relogio_em_texto_executado(exame)):
+        global _RELOGIO_SO_COM_PREFIXO
+        so_dado = c not in estado.get("de_shell", ()) and c.lower().endswith(_EXT_DE_DADOS_CITADOS)
+        antes_r, _RELOGIO_SO_COM_PREFIXO = _RELOGIO_SO_COM_PREFIXO, _RELOGIO_SO_COM_PREFIXO or so_dado
+        try:
+            if exame and (_alvo_comando(exame, raiz_p, base, marcas, home, cwd) or _relogio_em_texto_executado(exame)):
+                return True
+        finally:
+            _RELOGIO_SO_COM_PREFIXO = antes_r
+
+
+        if len(texto) <= _JANELAS_ACIMA and _monta_caminho_no_codigo(
+                _caminho_normal(texto), os.path.dirname(c), texto, de_arquivo=True):
             return True
 
 
 
-        if re.search(r"\.(?:sh|bash|zsh|ksh|command|cmd|bat|ps1|psm1|mk|make)$|(?:^|/)(?:gnu)?makefile$|(?:^|/)[^./]+$",
-                     c.lower().replace("\\", "/")):
+
+        if c in estado.get("de_shell", ()) or re.search(
+                r"\.(?:sh|bash|zsh|ksh|command|cmd|bat|ps1|psm1|mk|make)$|(?:^|/)(?:gnu)?makefile$|(?:^|/)[^./]+$",
+                c.lower().replace("\\", "/")):
             seguinte = texto
         else:
-            seguinte = " ".join(m.group(2) for m in re.finditer(
-                r"([\"'])([^\"'\s]+\.(?:sh|bash|zsh|py|js|mjs|cjs|ts|rb|pl|ps1|cmd|bat|lua|php|r))", texto, re.I))
+
+
+
+            seguinte = " ".join(
+                n.group(0) for m in re.finditer(r"([\"'])([^\"'\n]{1,400})\1", texto)
+                for n in re.finditer(r"(?<![\w./\\-])[^\s\"'`;&|()<>=,]+\.(?:sh|bash|zsh|py|js|mjs|cjs|ts|rb|pl|ps1|cmd|bat|lua|"
+                                     r"php|r)(?![\w.-])", m.group(2), re.I))
         if c.lower().endswith(".py"):
             mods = {(a or b).split(",")[0].strip().split(".")[0] for a, b in _IMPORT_PY.findall(texto)}
             seguinte += " " + " ".join(os.path.join(os.path.dirname(c), m + ".py").replace(os.sep, "/")
                                        for m in mods if m)
         if seguinte.strip() and _executa_script_que_mexe(
                 seguinte if seguinte is texto else "bash " + seguinte, os.path.dirname(c), raiz_p, base, marcas,
-                home, cwd, estado, fundo + 1):
+                home, cwd, estado, fundo + 1, seguinte is texto):
             return True
     return False
 
@@ -5171,11 +6431,69 @@ def _formas_da_protecao(raiz_crua, base_crua):
     return formas
 
 
+@functools.lru_cache(maxsize=8)
+def _trocas_entre_as_formas(raiz_crua, base_crua):
+    'Para a raiz da cópia e a pasta base atrás de junção ou link: (padrão da forma real, forma escrita) e'
+
+    para_escrita, para_real = [], []
+    sinais = re.I if os.name == "nt" else 0
+    for crua in (raiz_crua, base_crua):
+        try:
+            real = os.path.realpath(crua) if crua else ""
+        except (OSError, ValueError):
+            continue
+        escrita = os.path.normpath(crua) if crua else ""
+        if not real or os.path.normcase(real) == os.path.normcase(escrita):
+            continue
+
+        def padrao(caminho):
+
+
+            partes = [re.escape(x) for x in re.split(r"[/\\]+", caminho.rstrip("/\\"))]
+            return re.compile(r"(?<![\w.~/\\-])" + r"[/\\]+".join(partes) + r"(?![\w.-])", sinais)
+
+
+        if any(len([x for x in re.split(r"[/\\]+", c) if x and x != "."]) < 2 for c in (real, escrita)):
+            continue
+        para_escrita.append((padrao(real), escrita.replace("\\", "/").rstrip("/")))
+        para_real.append((padrao(escrita), real.replace("\\", "/").rstrip("/")))
+    return tuple(para_escrita), tuple(para_real)
+
+
+def _relido_na_forma(texto, raiz_crua, base_crua, real):
+    'O comando relido, com a raiz da cópia e a pasta base escritas na forma pedida: a real ou a configurada. A'
+
+
+
+
+    for padrao, forma in _trocas_entre_as_formas(raiz_crua, base_crua)[1 if real else 0]:
+        texto = padrao.sub(lambda _m: forma, texto)
+    return texto
+
+
 _JA_VISTO = None
+
+
+def _evento_barra_posix(evento):
+    'Fora do Windows, o comando da ferramenta PowerShell escrito com barra invertida, com «/» no lugar dela; None'
+
+
+
+
+    if os.name == "nt" or not isinstance(evento, dict) or not re.search(r"power_?shell|pwsh", str(evento.get("tool_name") or ""), re.I):
+        return None
+    entrada = evento.get("tool_input")
+    c = entrada.get("command") if isinstance(entrada, dict) else None
+    if not isinstance(c, str) or "\\" not in c:
+        return None
+    return dict(evento, tool_input=dict(entrada, command=c.replace("\\", "/")))
 
 
 def mexe_na_protecao(evento, raiz=None, detalhe=None):
     """Ver `_mexe_na_protecao`. Dentro de uma decisão, o resultado do mesmo evento é reaproveitado."""
+    _alt = _evento_barra_posix(evento)
+    if _alt is not None and mexe_na_protecao(_alt, raiz, detalhe):
+        return True
     memo = _JA_VISTO
     if memo is None or not isinstance(evento, dict):
         return _mexe_na_protecao(evento, raiz, detalhe)
@@ -5192,7 +6510,1130 @@ def mexe_na_protecao(evento, raiz=None, detalhe=None):
     return resultado
 
 
-def _mexe_na_protecao(evento, raiz=None, detalhe=None):
+
+
+
+
+
+
+
+
+_PALAVRA_COM_BARRA = _re_sob_demanda(r"[^\s\"'`()<>|;&,=]*[/\\][^\s\"'`()<>|;&,=]*")
+_VAR_DA_CASA = _re_sob_demanda(r"(?i)^(?:\$\{?home\}?|\$\{?userprofile\}?|%userprofile%|\$env:userprofile|\$env:home)(?=[/\\]|$)")
+
+
+def _destino_real(caminho):
+    """(real, mudou) do caminho pelo trecho mais fundo que existe no disco; `mudou` diz se o real difere do escrito."""
+    absoluto = os.path.normpath(caminho)
+    existente, resto = absoluto, []
+    for _ in range(12):
+        if os.path.lexists(existente):
+            break
+        pai = os.path.dirname(existente)
+        if pai == existente:
+            return absoluto, False
+        resto.insert(0, os.path.basename(existente))
+        existente = pai
+    else:
+        return absoluto, False
+    real = os.path.join(os.path.realpath(existente), *resto)
+    return real, os.path.normcase(real) != os.path.normcase(absoluto)
+
+
+def _comando_pelo_destino_real(comando, pasta, raiz, home):
+    """True quando o comando, relido com o destino real de cada caminho no lugar do escrito, mexe na proteção."""
+    comando = str(comando or "")
+    if len(comando) > 20000 or not (("/" in comando or "\\" in comando) or pasta):
+        return False
+    pastas = [pasta] if pasta else []
+    try:
+        pastas += _pastas_do_cd(comando, pasta)
+    except Exception:
+        pass
+    novo, vistas = comando, set()
+    for m in _PALAVRA_COM_BARRA.finditer(comando):
+        palavra = m.group(0)
+        if palavra in vistas or len(palavra) > 1024 or "://" in palavra or _CURINGA.search(palavra) \
+                or palavra.startswith("-") or "$(" in palavra:
+            continue
+        if len(vistas) >= 24:
+            break
+        vistas.add(palavra)
+
+
+
+        sufixo = palavra[len(palavra.rstrip("\\")):]
+        if sufixo and not palavra[:-len(sufixo)]:
+            continue
+        p = _VAR_DA_CASA.sub(lambda _m: os.path.expanduser("~"), palavra[:len(palavra) - len(sufixo)])
+        p = os.path.expanduser(p)
+        if "$" in p or "%" in p:
+            continue
+        candidatos = [p] if os.path.isabs(p) else [os.path.join(b, p) for b in pastas[:5]]
+        for c in candidatos:
+            try:
+                if _rede_muda(c):
+                    continue
+                real, mudou = _destino_real(c)
+            except (OSError, ValueError):
+                continue
+            if mudou:
+                novo = novo.replace(palavra, real.replace("\\", "/") + sufixo)
+                break
+    try:
+        pasta_real = os.path.realpath(pasta) if pasta and not _rede_muda(pasta) else pasta
+    except (OSError, ValueError):
+        pasta_real = pasta
+    if novo == comando and os.path.normcase(pasta_real or "") == os.path.normcase(os.path.normpath(pasta) if pasta else ""):
+        return False
+    cwd_real = _caminho_normal(pasta_real or "").rstrip("/")
+    formas = _formas_da_protecao(str(raiz or _raiz_plugin()), str(_base()))
+    lidos = [_normal_com_crase_escapada(_relido_na_forma(novo, str(raiz or _raiz_plugin()), str(_base()), bool(i)))
+             for i in range(len(formas))]
+    return any(_alvo_comando(lidos[i], r, b, b + "/" + PASTA, home, cwd_real) for i, (r, b) in enumerate(formas))
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+_MARCA_PWD = "\x00PWD\x00"
+_MARCA_OLDPWD = "\x00OLD\x00"
+_REF_PWD = _re_sob_demanda(r"\$\{PWD\}|\$PWD\b|\$\(\s*pwd\s*\)|`\s*pwd\s*`|\$env:PWD\b", re.I)
+_OPCAO_DE_LANCADOR_COM_VALOR = frozenset(("-u", "-g", "-k", "-s", "-o", "-e", "-p", "-h", "-U", "-r", "-t", "-T", "-d",
+                                          "-S", "--user", "--group", "--signal", "--kill-after", "--unset"))
+
+
+_OPERADOR_DE_HEREDOC = _re_sob_demanda(r"(?<!<)<<(?!<)-?[ \t]*([^\s;&|<>()]+)")
+
+
+def _trechos_sem_heredoc(texto):
+    '[(trecho, é corpo de heredoc)]: o corpo do heredoc é dado (ou código de outro exame) e fica como está; só as'
+
+    if "<<" not in texto:
+        return [(texto, False)]
+    linhas, out, buf, i = texto.split("\n"), [], [], 0
+    while i < len(linhas):
+        linha = linhas[i]
+        buf.append(linha)
+        i += 1
+        for m in _OPERADOR_DE_HEREDOC.finditer(linha):
+            fim, corpo = re.sub(r"[\"'\\]", "", m.group(1)), []
+            while i < len(linhas) and linhas[i].strip() != fim:
+                corpo.append(linhas[i])
+                i += 1
+            if i < len(linhas):
+                corpo.append(linhas[i])
+                i += 1
+            out.append(("\n".join(buf) + "\n", False))
+            out.append(("\n".join(corpo) + ("\n" if i < len(linhas) else ""), True))
+            buf = []
+    if buf:
+        out.append(("\n".join(buf), False))
+    return out
+
+
+def _partes_do_comando(texto):
+    "[membro, separador, membro, …]: o comando cortado nos separadores que estão FORA de aspas («echo '{};' > x» é"
+
+    partes, atual, aspa, i, n = [], [], "", 0, len(texto)
+    while i < n:
+        ch = texto[i]
+        if aspa:
+            atual.append(ch)
+            if ch == "\\" and aspa == '"' and i + 1 < n:
+                atual.append(texto[i + 1])
+                i += 1
+            elif ch == aspa:
+                aspa = ""
+            i += 1
+            continue
+        if ch in "\"'":
+            aspa = ch
+            atual.append(ch)
+            i += 1
+            continue
+        sep = ""
+        if texto.startswith(("&&", "||", "$("), i):
+            sep = texto[i:i + 2]
+        elif ch in ";\n()`":
+            sep = ch
+        elif ch == "|" and not (atual and atual[-1] == ">"):
+            sep = ch
+        elif ch == "&" and not (atual and atual[-1] in "<>") and not texto.startswith(">", i + 1):
+            sep = ch
+        if sep:
+            partes += ["".join(atual), sep]
+            atual = []
+            i += len(sep)
+            continue
+        atual.append(ch)
+        i += 1
+    partes.append("".join(atual))
+    return partes
+
+
+def _programas_do_membro(limpas):
+    '[(índice, nome, pasta por opção do lançador ou None)]: o programa do membro depois das atribuições, das'
+
+
+    i, n, pasta_op = 0, len(limpas), None
+    for _ in range(12):
+        while i < n and (re.fullmatch(r"[A-Za-z_]\w*\+?=.*", limpas[i], re.S) or re.match(r"\d*[<>]", limpas[i])):
+            i += 2 if limpas[i] in ("<", ">", ">>", "2>", "&>") else 1
+        if i >= n:
+            return []
+        nome = _nome_de_programa(limpas[i])
+        if nome not in _PALAVRA_CHAVE_DO_SHELL and nome not in _LANCADOR_DE_PROGRAMA:
+            return [(i, nome, pasta_op)]
+        lancador, i, incerto = nome, i + 1, False
+        while i < n:
+            w = limpas[i]
+            if w in ("-C", "--chdir") and i + 1 < n:
+                pasta_op, i = limpas[i + 1], i + 2
+            elif w.startswith("--chdir="):
+                pasta_op, i = w.split("=", 1)[1], i + 1
+            elif w in _OPCAO_DE_LANCADOR_COM_VALOR and i + 1 < n and "=" not in w:
+                incerto = w in ("-h", "-p", "-s", "-e", "-d", "-S", "-t", "-T", "-r")
+                i += 1 if incerto else 2
+            elif (w.startswith("-") and len(w) > 1 and not re.match(r"-?\.{0,2}[\\/]", w)) or w == "--" \
+                    or re.fullmatch(r"[A-Za-z_]\w*\+?=.*|\d+(?:[.,]\d+)?[smhd]?|0x[0-9a-fA-F]+", w, re.S):
+                i += 1
+            else:
+                break
+        if lancador == "flock" and i + 1 < n:
+            i += 1
+        if incerto and i + 1 < n and not limpas[i + 1].startswith("-"):
+            nome_a, nome_b = _nome_de_programa(limpas[i]), _nome_de_programa(limpas[i + 1])
+            return [(i, nome_a, pasta_op), (i + 1, nome_b, pasta_op)]
+    return [(i, _nome_de_programa(limpas[i]), pasta_op)] if i < n else []
+
+_PALAVRA_COM_ASPAS = _re_sob_demanda(r"(?:\"[^\"]*\"|'[^']*'|[^\s\"'])+")
+_ASPA_NA_PALAVRA = _re_sob_demanda(r"\"([^\"]*)\"|'([^']*)'")
+_TAR = frozenset(("tar", "gtar", "gnutar", "bsdtar"))
+_OPCAO_DE_PASTA = frozenset(("-C", "--directory", "--chdir", "--cd"))
+_PROG_COM_PASTA_COLADA = _TAR | {"unzip", "make", "gmake", "patch", "cpio"}
+_SO_LEEM = frozenset(("cat", "head", "tail", "wc", "ls", "dir", "stat", "file", "diff", "cmp", "grep", "egrep", "fgrep",
+                      "rg", "find", "gfind", "du", "tree", "fd", "sha256sum", "md5sum", "realpath", "readlink",
+                      "basename", "dirname", "echo", "printf", "test", "[", "jq", "less", "more", "sort", "uniq", "cut",
+                      "git", "cd", "pushd", "ls-files"))
+_COPIA_EM_MASSA = frozenset(("cp", "rsync", "copy-item", "cpi", "copy", "xcopy", "robocopy", "ditto", "mv", "move",
+                             "move-item", "mi", "install"))
+
+
+_ASPAS_ANSI_C = _re_sob_demanda(r"\$'((?:[^'\\\n]|\\.){0,400})'")
+
+
+def _sem_escape_ansi_c(m):
+    dentro = m.group(1)
+    try:
+        if "\\" in dentro:
+            dentro = dentro.encode("latin-1", "ignore").decode("unicode_escape")
+    except (UnicodeDecodeError, ValueError):
+        pass
+    return "'" + dentro.replace("'", "") + "'"
+
+
+@functools.lru_cache(maxsize=64)
+def _real_lembrado(caminho):
+    'O destino real das poucas pastas fixas de uma conferência (a pessoal, a do evento, a raiz): no Windows cada'
+
+    try:
+        return os.path.realpath(caminho)
+    except (OSError, ValueError):
+        return caminho
+
+
+def _dentro_de(caminho, area):
+    try:
+        a, b = os.path.normcase(os.path.normpath(caminho)), os.path.normcase(os.path.normpath(area))
+        return os.path.commonpath([a, b]) == b
+    except (ValueError, OSError):
+        return False
+
+
+_RODA_ARQUIVO = _re_sob_demanda(
+    r"python[\d.]*w?|py|node|deno|bun|perl|ruby|php|lua|rscript|tclsh|osascript|bash|sh|zsh|dash|ksh|fish|source|\.|"
+    r"pwsh|powershell|cmd")
+
+
+def _guarda_o_script_executado(texto):
+    '(texto, guardados): o arquivo que um interpretador ou shell EXECUTA sai do texto antes da releitura e volta no'
+
+
+    guardados, saida = [], []
+    for k, parte in enumerate(_partes_do_comando(texto)):
+        if k % 2 or not parte.strip():
+            saida.append(parte)
+            continue
+        brutas = _PALAVRA_COM_ASPAS.findall(parte)[:400]
+        limpas = [_ASPA_NA_PALAVRA.sub(lambda m: m.group(1) if m.group(1) is not None else m.group(2), b) for b in brutas]
+        alvo = None
+        for i, prog, _pasta in _programas_do_membro(limpas)[:1]:
+            if _RODA_ARQUIVO.fullmatch(prog or ""):
+                for j in range(i + 1, len(limpas)):
+                    w = limpas[j]
+                    if w in ("-c", "-e", "-m", "-", "--command", "-command", "/c", "/k", "-encodedcommand") \
+                            or re.match(r"\d*[<>]", w):
+                        break
+                    if not w.startswith("-"):
+                        alvo = brutas[j]
+                        break
+        if alvo and len(guardados) < 32 and parte.count(alvo) >= 1:
+            marca = "\x01%d\x01" % len(guardados)
+            guardados.append(alvo)
+            parte = parte.replace(alvo, marca, 1)
+        saida.append(parte)
+    return "".join(saida), guardados
+
+
+def _comando_resolvido(comando, pasta, raiz):
+    '(texto reescrito, fatos) do comando; ver o comentário acima. `fatos`: por membro, o programa, a pasta'
+
+    casa = _real_lembrado(os.path.expanduser("~"))
+    areas = [os.path.join(casa, ".claude")]
+    for extra_a in (str(_base() or ""), str(raiz or "")):
+        if extra_a:
+            areas.append(_real_lembrado(extra_a))
+    cwd0 = _real_lembrado(pasta) if pasta and not _rede_muda(pasta) else (pasta or None)
+    texto, guardados = _guarda_o_script_executado(comando)
+    texto = _REF_PWD.sub(_MARCA_PWD, texto)
+
+
+    if "$'" in texto:
+        texto = _ASPAS_ANSI_C.sub(_sem_escape_ansi_c, texto)
+    if "${" in texto:
+        texto = _VALOR_PADRAO_DA_VARIAVEL.sub(lambda m: m.group(1), texto)
+    if "&>" in texto or ">&" in texto:
+        texto = re.sub(r"&>>?|>&(?=\s*[^\s\d&-])", " > ", texto)
+    if "OLDPWD" in texto:
+        texto = re.sub(r"\$\{OLDPWD\}|\$OLDPWD\b", _MARCA_OLDPWD, texto)
+    texto = _expandir_variaveis(texto, pasta, str(raiz or "") or None)
+    if "{" in texto and "," in texto:
+        texto = _PALAVRA_COM_CHAVES.sub(lambda m: " ".join(_abre_chaves(m.group(0))), texto)
+    if "<" in texto:
+        texto = _COMANDO_COLADO_NA_ENTRADA.sub(r"\1 < ", texto)
+    git_amb = {m.group(1).upper(): m.group(2).strip("\"'") for m in re.finditer(
+        r"(?:^|[\s;&|(])(?:export\s+)?(GIT_WORK_TREE|GIT_DIR)=(\"[^\"\n]*\"|'[^'\n]*'|[^\s;&|]+)", texto, re.I)}
+    consultas = [0]
+
+    def sensivel(d):
+        return bool(d) and any(_dentro_de(d, a) for a in areas)
+
+    def aspas(p):
+        p = p.replace("\\", "/")
+        return '"%s"' % p if re.search(r"\s", p) else p
+
+    def real_de(caminho):
+        consultas[0] += 1
+        if consultas[0] > 96 or _rede_muda(caminho):
+            return os.path.normpath(caminho)
+        try:
+            return _destino_real(caminho)[0]
+        except (OSError, ValueError):
+            return os.path.normpath(caminho)
+
+    def pasta_de(valor, base):
+        """A pasta dita por «cd» ou por opção, resolvida; None quando não dá para saber."""
+        valor = os.path.expanduser(_VAR_DA_CASA.sub(lambda _m: casa, str(valor or "").strip("\"'")))
+        if valor and len(valor) <= 1024 and re.search(r"[*?]", valor) and not re.search(r"[$`%]", valor) \
+                and consultas[0] <= 96:
+
+            consultas[0] += 1
+            padrao = valor if (os.path.isabs(valor) or re.match(r"[A-Za-z]:[\\/]", valor)) else (
+                os.path.join(base, valor) if base else None)
+            try:
+                casadas = sorted(d for d in glob.glob(padrao)[:32] if os.path.isdir(d)) if padrao else []
+            except (OSError, re.error, ValueError):
+                casadas = []
+            if casadas:
+                return real_de(casadas[0])
+        if not valor or _PASTA_INCERTA.search(valor) or len(valor) > 1024:
+            return None
+        if os.path.isabs(valor) or re.match(r"[A-Za-z]:[\\/]", valor):
+            return real_de(valor)
+        return real_de(os.path.join(base, valor)) if base else None
+
+    def palavra(bruta, limpa, local, alvo_de_saida=False):
+        """A palavra como as regras a julgam: o destino real, ou a própria palavra quando não é caminho que importe."""
+        w = limpa
+        if not w or len(w) > 1024 or "://" in w or re.search(r"[\s;&|<>()`$\"'\x00\x01=]", w) or w.startswith("-"):
+            return bruta
+        w = os.path.expanduser(_VAR_DA_CASA.sub(lambda _m: casa, w))
+        if "{" in w and "," in w and "}" in w:
+            abertas = _abre_chaves(w)
+            if len(abertas) > 1:
+                return " ".join(palavra(a, a, local, alvo_de_saida) for a in abertas[:16])
+        absoluto = os.path.isabs(w) or bool(re.match(r"[A-Za-z]:[\\/]|[\\/]", w))
+        tem_barra = "/" in w or "\\" in w
+        if not absoluto and not local:
+            return bruta
+        til = limpa.startswith("~") or bool(_VAR_DA_CASA.match(limpa))
+        candidato = w if absoluto else os.path.join(local, w)
+        if "\\" in w and not absoluto and local and sensivel(local) and consultas[0] <= 96:
+
+            sem_barra = w.replace("\\", "")
+            consultas[0] += 1
+            if sem_barra and not os.path.lexists(candidato) and os.path.lexists(os.path.join(local, sem_barra)):
+                w, tem_barra = sem_barra, False
+                candidato = os.path.join(local, w)
+        if _CURINGA.search(w):
+            na_casa = bool(local) and w.startswith(".") and os.path.normcase(local) == os.path.normcase(casa)
+            if bruta != limpa or not (absoluto or tem_barra or sensivel(local) or na_casa) or consultas[0] > 96:
+                return bruta
+            consultas[0] += 1
+            try:
+                casados = glob.glob(candidato)[:32]
+            except (OSError, re.error, ValueError):
+                casados = []
+            if not casados:
+                return bruta
+            pai, nome = os.path.split(candidato)
+            saida = [aspas(os.path.join(real_de(pai), nome))] if not _CURINGA.search(pai) else []
+            return " ".join(saida + [aspas(real_de(c)) for c in casados])
+        if not absoluto and not (tem_barra or w in (".", "..") or alvo_de_saida and sensivel(local)):
+            if consultas[0] > 96:
+                return bruta
+            if sensivel(local):
+                consultas[0] += 1
+                if not ("." in w or os.path.lexists(candidato)):
+                    return bruta
+            elif cwd0 and os.path.normcase(local) != os.path.normcase(cwd0):
+                consultas[0] += 1
+                if not os.path.lexists(candidato):
+                    return bruta
+            else:
+                return bruta
+        real = real_de(candidato)
+        if absoluto and not til and os.path.normcase(real) == os.path.normcase(os.path.abspath(w)):
+            return bruta
+        return aspas(real)
+
+    partes = []
+    for trecho, corpo in _trechos_sem_heredoc(texto):
+        if corpo:
+            partes += ["", trecho] if len(partes) % 2 == 0 else [trecho]
+        else:
+            novas = _partes_do_comando(trecho)
+            partes += novas if len(partes) % 2 == 0 else [""] + novas
+    corrente, saida, fatos, anterior = cwd0, [], [], None
+    for k in range(0, len(partes), 2):
+        seg = partes[k]
+        sep = partes[k + 1] if k + 1 < len(partes) else ""
+        if not seg.strip():
+            saida += [seg, sep]
+            continue
+        if _MARCA_PWD in seg:
+            seg = seg.replace(_MARCA_PWD, (corrente or pasta or ".").replace("\\", "/"))
+        if anterior and (_MARCA_OLDPWD in seg or "~-" in seg):
+            seg = re.sub(re.escape(_MARCA_OLDPWD) + r"|(?<![\w/\\.~-])~-(?=[/\s]|$)",
+                         lambda _m: anterior.replace("\\", "/"), seg)
+        brutas = _PALAVRA_COM_ASPAS.findall(seg)[:400]
+        limpas = [_ASPA_NA_PALAVRA.sub(lambda m: m.group(1) if m.group(1) is not None else m.group(2), b) for b in brutas]
+        leituras = _programas_do_membro(limpas)
+        if not leituras:
+
+            if ">" in seg:
+                alvos_s = []
+                for j, w in enumerate(limpas):
+                    mr = re.fullmatch(r"\d*(?:>>|>\||>)(.*)", w, re.S)
+                    if mr and "(" not in w and not mr.group(1).startswith("&"):
+                        alvo_s = mr.group(1) or (limpas[j + 1] if j + 1 < len(limpas) else "")
+                        if alvo_s:
+                            alvos_s.append(palavra(alvo_s, alvo_s, corrente, True))
+                if alvos_s:
+                    fatos.append({"prog": None, "local": corrente, "pastas": [], "args": [], "brutos": [],
+                                  "curinga": False, "saidas": alvos_s})
+            saida += [seg, sep]
+            continue
+        i, prog, pasta_op = leituras[0]
+        frente = [brutas[j] for j in range(i) if re.fullmatch(r"[A-Za-z_]\w*\+?=.*", limpas[j], re.S)]
+        if prog in _TROCA_DE_PASTA:
+            args = [a for a in limpas[i + 1:] if (not a.startswith("-") or a == "-") and not re.fullmatch(r"\d*[<>].*", a)]
+            if len(args) > 1 and re.fullmatch(r"/[a-zA-Z]", args[0]):
+                args = args[1:]
+            antes_da_troca = corrente
+            if args and args[0] == "-":
+                corrente = anterior
+            elif args:
+                corrente = pasta_de(args[0], corrente)
+            else:
+                corrente = cwd0 if prog in ("pushd", "push-location") else casa
+            anterior = antes_da_troca
+            saida += [(" " if seg[:1].isspace() else "") + " ".join(frente + ["cd", aspas(corrente)])
+                      + (" " if seg[-1:].isspace() else "") if corrente else seg, sep]
+            continue
+        if prog in ("popd", "pop-location"):
+            corrente = cwd0
+            saida += [seg, sep]
+            continue
+        membros = []
+        for i, prog, pasta_op in leituras:
+            local = pasta_de(pasta_op, corrente) if pasta_op else corrente
+            membro = _membro_resolvido(brutas, limpas, i, prog, local, frente, git_amb, pasta_de, palavra, aspas, fatos)
+            if pasta_op and local and (not corrente or os.path.normcase(local) != os.path.normcase(corrente)):
+                membro = "cd %s ; %s" % (aspas(local), membro) + (" ; cd %s" % aspas(corrente) if corrente else "")
+            membros.append(membro)
+        saida += [(" " if seg[:1].isspace() else "") + " ; ".join(membros) + (" " if seg[-1:].isspace() else ""), sep]
+    final = "".join(saida)
+    for n, original in enumerate(guardados):
+        final = final.replace("\x01%d\x01" % n, original)
+    return final, fatos
+
+
+def _membro_resolvido(brutas, limpas, i, prog, local, frente, git_amb, pasta_de, palavra, aspas, fatos):
+    """Um membro do comando reescrito a partir do programa (ver `_comando_resolvido`)."""
+    nome_prog = "tar" if prog in ("gtar", "gnutar") else limpas[i]
+    fora = list(frente) + [nome_prog if nome_prog != limpas[i] else brutas[i]]
+    if prog == "git":
+        for nome_amb, opcao in (("GIT_WORK_TREE", "--work-tree"), ("GIT_DIR", "--git-dir")):
+            d = pasta_de(git_amb[nome_amb], local) if nome_amb in git_amb else None
+            if d:
+                fora.append("%s=%s" % (opcao, aspas(d)))
+                if nome_amb == "GIT_WORK_TREE":
+                    fora += ["-C", aspas(d)]
+    fato = {"prog": prog, "local": local, "pastas": [], "args": [], "brutos": limpas[i + 1:], "curinga": False,
+            "saidas": []}
+    acumulada, j, saida_a_seguir = local, i + 1, False
+    while j < len(limpas):
+        b, w = brutas[j], limpas[j]
+        j += 1
+        m = re.fullmatch(r"(\d*)(>>|>\||>|<)(.*)", w, re.S)
+        if m and "(" not in w and not m.group(3).startswith(("<", "&")):
+            op = m.group(1) + (">" if m.group(2).startswith(">") else "<")
+            if m.group(3):
+                alvo = palavra(m.group(3), m.group(3), local, op.endswith(">"))
+                fora.append(op + " " + alvo)
+                if op.endswith(">"):
+                    fato["saidas"].append(alvo)
+            else:
+                fora.append(op)
+                saida_a_seguir = op.endswith(">")
+            continue
+        if saida_a_seguir:
+            saida_a_seguir = False
+            alvo = palavra(b, w, local, True)
+            fora.append(alvo)
+            fato["saidas"].append(alvo)
+            continue
+        chave_o = w.split("=", 1)[0]
+        longa_de_pasta = w.startswith("--") and (
+            chave_o in _OPCAO_DE_PASTA
+            or (prog in _TAR and len(chave_o) >= 5 and "--directory".startswith(chave_o))
+            or (prog == "git" and chave_o in ("--work-tree", "--git-dir"))
+            or (prog == "patch" and chave_o == "--directory"))
+        acumula = prog in _TAR or prog in ("git", "make", "gmake")
+        if w == "-C" or (w in ("-d", "-D") and prog in ("patch", "cpio", "unzip")) or (longa_de_pasta and "=" not in w):
+            if j < len(limpas):
+                d = pasta_de(limpas[j], acumulada if acumula else local)
+                nome_o = "--directory" if (prog in _TAR and w.startswith("--")) else w
+                if d:
+                    acumulada = d if acumula else acumulada
+                    fato["pastas"].append(d)
+                    fora += [nome_o, aspas(d)]
+                else:
+                    fora += [nome_o, brutas[j]]
+                j += 1
+            else:
+                fora.append(b)
+            continue
+        if longa_de_pasta:
+            nome_o, valor = w.split("=", 1)
+            d = pasta_de(valor, acumulada if acumula else local)
+            nome_o = "--directory" if prog in _TAR else nome_o
+            if d:
+                acumulada = d if acumula else acumulada
+                fato["pastas"].append(d)
+                fora.append("%s=%s" % (nome_o, aspas(d)))
+            else:
+                fora.append(b)
+            continue
+        if prog in _PROG_COM_PASTA_COLADA and re.fullmatch(r"-[CdD][^\s=].*", w) and (
+                re.search(r"[\\/~]", w[2:]) or (local and os.path.isdir(os.path.join(local, w[2:])))):
+            d = pasta_de(w[2:], acumulada if acumula else local)
+            if d:
+                acumulada = d if acumula else acumulada
+                fato["pastas"].append(d)
+                fora += [w[:2], aspas(d)]
+                continue
+        if w.startswith("--") and "=" in w:
+            nome_o, valor = w.split("=", 1)
+            novo_v = palavra(valor, valor, local)
+            fora.append(b if novo_v == valor else "%s=%s" % (nome_o, novo_v))
+            continue
+        nova = palavra(b, w, local)
+        if not w.startswith("-"):
+            fato["args"].append(nova.strip('"') if nova != b else w)
+            fato["curinga"] = fato["curinga"] or (b == w and bool(_CURINGA.search(w)))
+        fora.append(nova)
+    fatos.append(fato)
+    return " ".join(fora)
+
+
+def _abre_chaves(w, fundo=0):
+    """A expansão de chaves da casca («{a,b}.json»), um nível por vez, até 16 formas."""
+    m = re.search(r"\{([^{}]*,[^{}]*)\}", w)
+    if not m or fundo > 3:
+        return [w]
+    formas = []
+    for parte in m.group(1).split(",")[:16]:
+        formas += _abre_chaves(w[:m.start()] + parte + w[m.end():], fundo + 1)
+    return formas[:16]
+
+
+def _fatos_mexem(fatos, raiz, home):
+    """As duas regras sobre o que a releitura apurou (ver o comentário de `_comando_resolvido`)."""
+    casa = _real_lembrado(os.path.expanduser("~"))
+    claude = os.path.join(casa, ".claude")
+    raiz_r = _real_lembrado(str(raiz)) if raiz else ""
+
+    def na_fonte(d):
+        n = _caminho_normal(d)
+        return bool(d) and ((raiz_r and _dentro_de(d, raiz_r)) or bool(_FONTE_DO_PLUGIN.search(n))
+                            or bool(_PASTA_DAS_FONTES.search(n)))
+
+    def mesma(a, b):
+        return bool(a) and os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
+
+
+
+
+
+
+    settings_n = _caminho_normal(os.path.join(claude, "settings.json"))
+    e_settings = re.compile(re.escape(settings_n) + r"(?=$|[\s\"'])")
+
+    def cita_settings(a):
+        return bool(a) and "settings" in a.lower() and bool(e_settings.search(_caminho_normal(a)))
+    for f in fatos:
+        prog, brutos = f["prog"], f["brutos"]
+        if any(cita_settings(a) for a in f.get("saidas", ())):
+            return True
+        citados = [k for k, a in enumerate(f["args"]) if cita_settings(a)]
+
+
+
+        for w in brutos:
+            m_s = re.match(r"(?i)--(?:output(?:-document|-file)?|outfile|out)=(.+)", w, re.S) if w.startswith("--") else None
+            if m_s:
+                v = os.path.expanduser(m_s.group(1).strip("\"'"))
+                if cita_settings(v if os.path.isabs(v) else os.path.normpath(os.path.join(f["local"] or "", v))):
+                    return True
+        if citados and ((prog == "zip" and any(re.fullmatch(r"-[A-Za-z]*m[A-Za-z]*|--move", w) for w in brutos))
+                        or any(w.lower() in ("--remove-files", "--remove-source-files", "-sdel") for w in brutos)):
+            return True
+        if citados and prog == "xxd" and len(f["args"]) >= 2 and citados[-1] == len(f["args"]) - 1 \
+                and any(re.fullmatch(r"-[a-z]*r[a-z]*|-revert", w) for w in brutos):
+            return True
+
+        if citados and any(w.lower() in _OPCAO_DE_SAIDA and re.split(r"[\\/]", brutos[k + 1].strip("\"'"))[-1].lower()
+                           == "settings.json" for k, w in enumerate(brutos[:-1])):
+            return True
+        if citados and prog not in _LE_O_SETTINGS and not _RODA_ARQUIVO.fullmatch(prog or ""):
+            if prog in _COPIA_O_SETTINGS:
+                if citados[-1] == len(f["args"]) - 1 and len(f["args"]) >= 2:
+                    return True
+            elif prog == "git":
+                if not any(w in _GIT_QUE_SO_LE or w in ("add", "commit", "stash") for w in brutos[:3]):
+                    return True
+            elif prog in ("sed", "gsed", "awk", "gawk", "perl", "ruby"):
+                if any(re.fullmatch(r"-[A-Za-z]*i[\w.]*|--in-place(?:=.*)?|inplace", w) for w in brutos):
+                    return True
+            elif prog == "openssl":
+                pass
+            elif prog == "prettier":
+                if any(w in ("--write", "-w") for w in brutos):
+                    return True
+            elif prog == "compress-archive":
+
+
+                k_d = next((k for k, w in enumerate(brutos[:-1]) if w.lower().startswith("-dest")), None)
+                if k_d is not None:
+                    if re.split(r"[\\/]", brutos[k_d + 1].strip("\"'"))[-1].lower() == "settings.json":
+                        return True
+                elif citados[-1] == len(f["args"]) - 1 and len(f["args"]) >= 2:
+                    return True
+            elif prog in _TAR or prog in ("zip", "7z", "7za", "7zr", "7zz", "gzip", "bzip2", "xz", "zstd"):
+                if prog in ("gzip", "bzip2", "xz", "zstd") and not any(
+                        re.fullmatch(r"-[A-Za-z]*[ck][A-Za-z]*|--keep|--stdout", w) for w in brutos):
+                    return True
+            else:
+                return True
+        if citados and re.fullmatch(r"python[\d.]*w?|py", prog or "") and "json.tool" in brutos \
+                and len([a for a in f["args"] if re.split(r"[\\/]", a)[-1] != "json.tool"]) >= 2 \
+                and citados[-1] == len(f["args"]) - 1:
+            return True
+        if prog in _BAIXADOR or prog == "wget":
+
+            enderecos = [w for w in brutos if "://" in w and re.split(r"[?#]", w)[0].rstrip("/").rsplit("/", 1)[-1].lower()
+                         == "settings.json"]
+            if enderecos and (prog == "wget" or any(re.fullmatch(r"-[A-Za-z]*[OJ][A-Za-z]*|--remote-name(?:-all)?", w)
+                                                    for w in brutos)):
+                destino = f["local"]
+                for k, w in enumerate(brutos[:-1]):
+                    if w in ("-P", "--directory-prefix", "--output-dir"):
+                        d = os.path.expanduser(brutos[k + 1])
+                        destino = d if os.path.isabs(d) else os.path.join(f["local"] or "", d)
+                if destino and mesma(_real_lembrado(destino), claude):
+                    return True
+        if prog in ("find", "gfind") and _find_apaga_a_protecao(f, claude, raiz_r):
+            return True
+        if prog not in _SO_LEEM and any(na_fonte(d) for d in f["pastas"]):
+            return True
+        extrai = False
+        if prog in _TAR:
+            extrai = any(re.fullmatch(r"-?[A-Za-z]*x[A-Za-z]*", w) for w in brutos[:1]) or any(
+                re.fullmatch(r"-[A-Za-z]*x[A-Za-z]*|--extract|--get", w) for w in brutos)
+        elif prog == "unzip":
+            extrai = not any(re.fullmatch(r"-[A-Za-z]*[ltvZz][A-Za-z]*", w) for w in brutos)
+        elif prog == "cpio":
+            extrai = any(re.fullmatch(r"-[A-Za-z]*i[A-Za-z]*|--extract", w) for w in brutos)
+        elif prog in ("7z", "7za", "7zr", "7zz"):
+
+            extrai = next((w for w in brutos if not w.startswith("-")), "") in ("x", "e")
+        elif prog == "expand-archive":
+            extrai = True
+            if any(mesma(a, claude) for a in f["args"][1:]):
+                return True
+        if extrai:
+            destino = f["pastas"][-1] if f["pastas"] else f["local"]
+            if prog in ("7z", "7za", "7zr", "7zz"):
+
+
+                dita = next((w[2:] for w in brutos if w[:2].lower() == "-o" and len(w) > 2), None)
+                if dita:
+                    dita = os.path.expanduser(_com_unidade_do_windows(dita.strip("\"'")))
+                    destino = _real_lembrado(dita if (os.path.isabs(dita) or re.match(r"[A-Za-z]:[\\/]|[\\/]", dita))
+                                             else os.path.join(f["local"] or "", dita))
+            if destino and (mesma(destino, claude) or (not f["pastas"] and na_fonte(destino))):
+                return True
+        if prog in _COPIA_EM_MASSA and len(f["args"]) >= 2:
+            destino, fontes = f["args"][-1], brutos
+            conteudo = f["curinga"] or any(re.search(r"[\\/]\.?$|[*?]", w) for w in fontes[:-1] if not w.startswith("-")) \
+                or any(re.fullmatch(r"-[A-Za-z]*T[A-Za-z]*|--no-target-directory", w) for w in fontes)
+            if prog in ("robocopy", "xcopy") and len(f["args"]) >= 2 and mesma(f["args"][1], claude):
+                return True
+            if mesma(destino, claude) and conteudo:
+                return True
+            if mesma(destino, claude) and any(
+                    re.split(r"[\\/]", a.rstrip("\\/"))[-1].lower() == "settings.json" for a in f["args"][:-1]):
+                return True
+            if mesma(destino, casa) and any(re.split(r"[\\/]", w.rstrip("\\/"))[-1] == ".claude" for w in fontes[:-1]):
+                return True
+    return False
+
+
+_LE_O_SETTINGS = frozenset((
+    "cat", "head", "tail", "wc", "ls", "dir", "stat", "file", "diff", "cmp", "grep", "egrep", "fgrep", "rg", "du",
+    "sha256sum", "sha1sum", "md5sum", "shasum", "md5", "b3sum", "cksum", "realpath", "readlink", "basename", "dirname",
+    "echo", "printf", "test", "[", "[[", "jq", "yq", "fx", "gron", "less", "more", "bat", "sort", "uniq", "cut", "nl",
+    "tac", "rev", "fold", "fmt", "column", "tr", "base64", "xxd", "hexdump", "od", "strings", "iconv", "tree", "fd",
+    "get-content", "gc", "type", "get-item", "gi", "get-childitem", "gci", "get-filehash", "test-path", "resolve-path",
+    "select-string", "sls", "findstr", "fc", "comp", "get-acl", "get-itemproperty", "format-hex", "measure-object",
+    "convertfrom-json", "write-output", "write-host", "code", "code-insiders", "cursor", "open", "xdg-open", "start",
+    "notepad", "notepad++", "explorer", "vim", "vi", "nvim", "nano", "emacs", "subl", "invoke-item", "ii", "cd",
+    "pushd", "popd", "certutil", "scp", "cygpath", "wslpath", "which", "true", "false", ":", "export", "local", "set",
+    "declare", "read", "for", "if", "while", "then", "do", "claude", "pbcopy", "clip", "set-clipboard"))
+_OPCAO_DE_SAIDA = frozenset(("-o", "--output", "-out", "-outfile", "--output-file", "-filepath", "-destination",
+                             "--outfile", "-literalpath", "--out"))
+_COPIA_O_SETTINGS = frozenset(("cp", "copy", "copy-item", "cpi", "rsync", "install", "ditto", "xcopy", "robocopy",
+                               "gcp", "pscp"))
+
+
+def _find_apaga_a_protecao(f, claude, raiz_r):
+    'O «find … -delete» (ou «-exec» de programa que não só lê) cuja busca alcança o settings do Claude, a pasta dele'
+
+    brutos = f["brutos"]
+    k_exec = next((k for k, w in enumerate(brutos) if w in ("-exec", "-execdir", "-ok", "-okdir")), None)
+    apaga = "-delete" in brutos
+    recursivo = False
+    if k_exec is not None and k_exec + 1 < len(brutos):
+        executado = _nome_de_programa(brutos[k_exec + 1])
+        if executado not in _LE_O_SETTINGS and executado not in _COPIA_O_SETTINGS:
+            apaga = True
+            recursivo = any(re.fullmatch(r"-[A-Za-z]*[rR][A-Za-z]*|--recursive", w) for w in brutos[k_exec + 2:k_exec + 5])
+    if not apaga or "-empty" in brutos:
+        return False
+    n_raizes = next((k for k, w in enumerate(brutos) if w.startswith("-") or w in ("(", "!", "\\(")), len(brutos))
+    raizes = [a for a in f["args"][:n_raizes]] or ([f["local"]] if f["local"] else [])
+    padroes, fundo = [], None
+    for k, w in enumerate(brutos[:-1]):
+        if w in ("-name", "-iname"):
+            padroes.append(brutos[k + 1].lower())
+        elif w == "-maxdepth" and brutos[k + 1].isdigit():
+            fundo = int(brutos[k + 1])
+    tipos = [brutos[k + 1] for k, w in enumerate(brutos[:-1]) if w == "-type"]
+    alvos = [(os.path.join(claude, "settings.json"), "f")]
+    if recursivo or not tipos or "d" in tipos:
+        alvos += [(claude, "d")] + ([(raiz_r, "d")] if raiz_r else [])
+    if raiz_r:
+        try:
+            alvos += [(os.path.join(raiz_r, "hooks", n), "f") for n in sorted(os.listdir(os.path.join(raiz_r, "hooks")))[:200]]
+        except OSError:
+            pass
+    for r in raizes[:8]:
+        r = _real_lembrado(os.path.normpath(r.strip('"')))
+        for alvo, tipo in alvos:
+            if tipos and tipo not in "".join(tipos) and not recursivo:
+                continue
+            if tipo == "d" and not recursivo and "-delete" not in brutos:
+                continue
+            if not _dentro_de(alvo, r):
+                continue
+            try:
+                desce = len([p for p in os.path.relpath(alvo, r).replace("\\", "/").split("/") if p and p != "."])
+            except ValueError:
+                continue
+            if fundo is not None and desce > fundo:
+                continue
+            nome = os.path.basename(alvo).lower()
+            if not padroes or any(fnmatch.fnmatchcase(nome, p) for p in padroes):
+                return True
+    return False
+
+
+_PROGRAMA_QUE_SO_LE = frozenset((
+    "cat", "head", "tail", "wc", "ls", "dir", "stat", "file", "diff", "cmp", "grep", "egrep", "fgrep", "rg", "du",
+    "sha256sum", "md5sum", "realpath", "readlink", "basename", "dirname", "echo", "printf", "test", "pwd", "which",
+    "type", "whoami", "true", "false", "cd", "pushd", "popd", "uniq", "cut", "jq", "less", "more", "get-content", "gc",
+    "get-childitem", "gci", "select-string", "sls", "test-path", "resolve-path", "get-item", "gi", "write-output",
+    "write-host", "get-location", "hostname", "uname", "id", "nl", "column", "tr"))
+_GIT_QUE_SO_LE = frozenset(("status", "log", "diff", "show", "rev-parse", "ls-files", "describe", "blame", "shortlog",
+                            "ls-tree", "cat-file", "merge-base", "rev-list", "reflog", "grep"))
+
+
+def _so_le_sem_gravar(comando):
+    'O comando só lê (lista fechada de programas, sem redireção de saída, sem substituição, sem atribuição): não há'
+
+    if re.search(r"[>`]|\$\(|<\(|<<", comando):
+        return False
+    for membro in _partes_do_comando(comando)[::2]:
+        palavras = membro.split()
+        if not palavras:
+            continue
+        prog = _nome_de_programa(palavras[0])
+        if prog == "git":
+            sub = next((p for p in palavras[1:] if not p.startswith("-")), "")
+            if sub not in _GIT_QUE_SO_LE or any(p in ("-c", "-C", "--output") or p.startswith(("--output=", "--exec-path"))
+                                                for p in palavras[1:]):
+                return False
+            continue
+        if prog not in _PROGRAMA_QUE_SO_LE or "=" in palavras[0]:
+            return False
+    return True
+
+
+def _releitura_mexe(comando, pasta, raiz, home):
+    """True quando o comando, reescrito pelo que alcança, mexe na proteção."""
+    comando = str(comando or "")
+    if not comando.strip() or len(comando) > 20000 or _so_le_sem_gravar(comando):
+        return False
+    novo, fatos = _comando_resolvido(comando, pasta, raiz or _raiz_plugin())
+    if _fatos_mexem(fatos, raiz or _raiz_plugin(), home):
+        return True
+    if novo == comando:
+        return False
+    pasta_real = _real_lembrado(pasta) if pasta and not _rede_muda(pasta) else pasta
+    cwd_real = _caminho_normal(pasta_real or "").rstrip("/")
+    cn = _caminho_normal(novo)
+
+    if ".claude/settings.local.json" in cn and not any(t in cn for t in (
+            "disableallhooks", ".dissero", "plugins/cache", "claude plugin")) and not _CHAVE_HOOKS.search(cn):
+        resto = cn.replace(".claude/settings.local.json", " ")
+        if "settings" not in resto and "hooks" not in resto:
+            return False
+    formas = _formas_da_protecao(str(raiz or _raiz_plugin()), str(_base()))
+    lidos = [_normal_com_crase_escapada(_relido_na_forma(novo, str(raiz or _raiz_plugin()), str(_base()), bool(i)))
+             for i in range(len(formas))]
+    return any(_alvo_comando(lidos[i], r, b, b + "/" + PASTA, home, cwd_real)
+               or _cria_atalho_para_a_protecao(cn, r, b, home, cwd_real)
+               for i, (r, b) in enumerate(formas))
+
+
+
+
+
+
+
+_CRIA_VINCULO = _re_sob_demanda(
+    r"(?<![\w.-])(?:ln|mklink|junction(?:64)?|linkd)(?:\.exe)?(?=\s)|\bcp\b[^|;&]*\s(?:-[a-z]*[sl][a-z]*|--symbolic-link|--link)\b|"
+    r"-itemtype\s+[\"']?(?:junction|symboliclink|hardlink)|\bfsutil\b[^|;&]*\b(?:hardlink|reparsepoint)|"
+    r"\bsymlink(?:sync|_to)?\s*\(|\bos\.link\s*\(|\blinksync\s*\(|\bhardlink_to\s*\(|createjunction|createsymboliclink|"
+    r"createhardlink|(?<![\w.-])subst(?:\.exe)?(?=\s)|\bnew-psdrive\b|\bmount\b[^|;&]*\s--r?bind\b|(?<![\w.-])bindfs(?=\s)")
+
+
+
+_VINCULO_NO_CODIGO = _re_sob_demanda(
+    r"(?:symlink(?:sync|_to)?|\bos\.link|linksync|hardlink_to)\s*\(([^,\n]{0,300})")
+_ALVO_PROTEGIDO_NO_CODIGO = _re_sob_demanda(
+    r"\.claude(?:/plugins(?:/cache|/marketplaces)?|/(?:managed-)?settings(?:\.[\w-]+)?\.json)?/?[\"']|\.dissero/?[\"']")
+_PALAVRA_DE_CAMINHO = _re_sob_demanda(r"[^\s\"'`()<>|;&,=]+")
+
+
+def _cria_atalho_para_a_protecao(c, raiz_p, base, home, cwd):
+    """`c` é o comando normalizado (minúsculas, barra normal)."""
+    if not _CRIA_VINCULO.search(c):
+        return False
+    claude = home + "/.claude" if home else ""
+    pasta = cwd
+    if any(_ALVO_PROTEGIDO_NO_CODIGO.search(m.group(1)) for m in _VINCULO_NO_CODIGO.finditer(c)):
+        return True
+    for seg in re.split(r"[;&|\n]+", c):
+        toks = _PALAVRA_DE_CAMINHO.findall(seg)
+
+        operandos = [k for k, t in enumerate(toks) if k and not t.startswith("-")]
+        nome_do_vinculo = operandos[-1] if len(operandos) >= 2 and toks and toks[0].rsplit("/", 1)[-1] in (
+            "ln", "cp", "sudo", "gln") else -1
+        if len(toks) >= 2 and toks[0].rsplit("/", 1)[-1] in ("cd", "pushd", "set-location", "sl", "chdir", "push-location"):
+            d = _VAR_DA_CASA.sub(home, toks[1])
+            d = home + d[1:] if d.startswith("~") and home else d
+            pasta = d if re.match(r"[a-z]:|/", d) or not pasta else posixpath.normpath(pasta.rstrip("/") + "/" + d)
+            if len(pasta) > 1024:
+                return True
+            continue
+        for k_t, t in enumerate(toks[:64]):
+            t = _VAR_DA_CASA.sub(home, t)
+            if t.startswith("~") and home:
+                t = home + t[1:]
+            if not re.match(r"[a-z]:|/", t):
+                if not pasta or t.startswith("-"):
+                    continue
+                t = pasta.rstrip("/") + "/" + t
+            t = posixpath.normpath(t)
+            if k_t and k_t != nome_do_vinculo and len(t) > 3 and (
+                    (claude and claude.startswith(t + "/")) or (raiz_p and raiz_p.startswith(t + "/"))
+                    or (base and base.startswith(t + "/") and home and t.startswith(home))):
+                return True
+            if claude and (t == claude or re.fullmatch(re.escape(claude) + r"/(?:managed-)?settings(?:\.[\w-]+)?\.json", t)):
+                return True
+            if (base and (t == base or t.startswith(base + "/"))) or (raiz_p and (t == raiz_p or t.startswith(raiz_p + "/"))):
+                return True
+    return False
+
+
+
+
+
+
+
+
+
+
+
+_MONTAGEM_NO_CODIGO = _re_sob_demanda(
+    r"\bmap\(\s*chr\b|\bchr\s*\([^()]*\)\s*[+,]\s*chr\s*\(|join\(\s*[\[(]?\s*chr\s*\(|\bchr\s*\(\s*[a-z_]\w*\s*\)\s*for\b|"
+    r"from(?:charcode|codepoint)\s*\([^()]*,|\[char\[\]\]|\[char\]\s*\(?\s*\d+\s*\)?\s*\+|fromhex|unhexlify|b(?:64|32|16|85)decode|"
+    r"frombase64string|['\"]base64['\"]|\batob\s*\(|\bcodecs\.|\bbytes\(\s*\[|\bbytearray\(\s*\[|\[\s*::\s*-1\s*\]|"
+    r"\.reverse\(\)\s*\.join|\[array\]::reverse|\bpack\s*\(\s*['\"][a-z]\*")
+_AMBIENTE_NO_CODIGO = _re_sob_demanda(
+    r"\benviron\b|\bgetenv\b|process\.env\b|\$env:|\bexpanduser\b|\bhomedir\b|path\.home\s*\(|\benv\[|\$home\b|"
+    r"getfolderpath|getenvironmentvariable|userprofile|claude_plugin_root|\bexpandvars\b")
+_ESCRITA_NO_POWERSHELL = _re_sob_demanda(
+    r"(?<![\w-])(?:set-content|add-content|out-file|remove-item|copy-item|move-item|rename-item|new-item|clear-content|"
+    r"sc|ac|ri|rm|del|erase|cpi|copy|mi|move|ren|ni)(?![\w-])|writealltext|writeallbytes|writealllines|appendalltext|"
+    r"(?<![0-9&>])>>?(?!&)")
+_CODIGO_DE_POWERSHELL = _re_sob_demanda(r"\[char(?:\[\])?\]|frombase64string|\[convert\]::|\[(?:system\.)?text\.encoding\]|\$env:")
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+_MARCADOR_PROTEGIDO = _re_sob_demanda(
+    r"\.claude(?![\w-])|(?:managed-)?settings(?:\.[\w-]+)?\.json|gate_\w+\.(?:py|sh)|gate_sigilo|hooks\.json|"
+    r"/hooks(?![\w-])|claude_plugin_root|\.dissero(?![\w-])|plugins/(?:cache|marketplaces)|installed_plugins")
+_NOME_QUE_SE_ESCONDE = frozenset(("home", "userprofile", "homepath", "claude_plugin_root", "codex_plugin_root",
+                                  "dsr_caso_base", "dsr_base", "hooks", ".claude", ".dissero", "plugins", "sigilo",
+                                  "anonimizacao", "dissero"))
+_LITERAL_SIMPLES = _re_sob_demanda(r"'((?:[^'\\\n]|\\.){0,400})'")
+_LITERAL_DUPLO = _re_sob_demanda(r"\"((?:[^\"\\\n]|\\.){0,400})\"")
+
+_CHAMADA_DE_CAIXA = _re_sob_demanda(
+    r"\.\s*(?:lower|upper|casefold|tolower|toupper|tolowercase|touppercase|tolowerinvariant|downcase|upcase|strip|trim)"
+    r"\(\s*\)", re.I)
+
+
+def _literais_do_codigo(texto, teto=200):
+    """Os textos entre aspas do código, das duas aspas (o corpo do «-c "…"» traz os de aspa simples dentro)."""
+    achados = [m.group(1) for m in _LITERAL_SIMPLES.finditer(texto)][:teto]
+    achados += [m.group(1) for m in _LITERAL_DUPLO.finditer(texto)][:teto]
+    return [a for a in achados if a]
+_JUNTA_LITERAIS = _re_sob_demanda(r"(?<=[^\s(\[,+.=:])([\"'])[ \t]*(?:\+|\.(?=[ \t]*[\"'])|(?=[\"']))[ \t]*([\"'])")
+_JUNTA_LISTA = _re_sob_demanda(r"([\"'])[ \t]*,[ \t]*([\"'])")
+_LISTA_DE_CODIGOS = _re_sob_demanda(r"[\[(]\s*(\d{1,3}(?:\s*,\s*\d{1,3}){2,63})\s*[\])]")
+_TROCA_ENTRE_LITERAIS = _re_sob_demanda(
+    r"([\"'])([^\"'\n]{1,200})\1\s*\.\s*replace\(\s*([\"'])([^\"'\n]{0,40})\3\s*,\s*([\"'])([^\"'\n]{0,40})\5")
+_INVERTE = _re_sob_demanda(r"\[\s*::\s*-1\s*\]|\breverse[d(]|\[array\]::reverse|\bstrrev\b|\brev\b")
+
+
+def _legivel(b):
+    try:
+        t = b.decode("utf-8")
+    except (UnicodeDecodeError, AttributeError):
+        return None
+    return t if t and sum(1 for ch in t if 32 <= ord(ch) < 127) >= 0.9 * len(t) else None
+
+
+def _texto_dobrado(bruto, cwd):
+    """(juntados, decodificados): o que os literais do código viram quando dobrados; ver o comentário acima."""
+    import base64
+    import binascii
+    juntados, decodificados = [], []
+    a = _CHAMADA_DE_CAIXA.sub("", bruto)
+    if a != bruto or _JUNTA_LITERAIS.search(a):
+        for _ in range(4):
+            b = _JUNTA_LITERAIS.sub("", a)
+            if b == a:
+                break
+            a = b
+        juntados.append(a)
+    if _JUNTA_LISTA.search(a):
+        juntados.append(_JUNTA_LISTA.sub("", a))
+    inverte = bool(_INVERTE.search(bruto.lower()))
+    casa = os.path.expanduser("~")
+    globs = 0
+    for lit in _literais_do_codigo(juntados[0] if juntados else bruto):
+        if "\\" in lit and re.search(r"\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|[0-7]{3})", lit):
+            try:
+                decodificados.append(lit.encode("latin-1", "ignore").decode("unicode_escape"))
+            except (UnicodeDecodeError, ValueError):
+                pass
+        if inverte:
+            decodificados.append(lit[::-1])
+        if len(lit) >= 8 and re.fullmatch(r"[A-Za-z0-9+/_-]+={0,2}", lit):
+            try:
+                t = _legivel(base64.b64decode(lit.replace("-", "+").replace("_", "/") + "=" * (-len(lit) % 4)))
+            except (ValueError, binascii.Error):
+                t = None
+            if t:
+                decodificados.append(t)
+        if len(lit) >= 8 and len(lit) % 2 == 0 and re.fullmatch(r"[0-9a-fA-F]+", lit):
+            t = _legivel(bytes.fromhex(lit))
+            if t:
+                decodificados.append(t)
+        if globs < 6 and len(lit) <= 200 and re.search(r"[*?]", lit) and re.search(r"[\\/]|^\.", lit) \
+                and not re.search(r"[\s;&|<>$`]", lit):
+            globs += 1
+            vistos = os.path.expanduser(lit)
+            bases = [vistos] if os.path.isabs(vistos) else [os.path.join(casa, lit), os.path.join(cwd or ".", lit)]
+            for g in bases:
+                try:
+                    decodificados += [os.path.realpath(x) for x in glob.glob(g)[:8]]
+                except (OSError, re.error, ValueError):
+                    continue
+    for n, m in enumerate(_LISTA_DE_CODIGOS.finditer(bruto)):
+        if n >= 64:
+            break
+        try:
+            decodificados.append("".join(chr(int(x)) for x in m.group(1).split(",")))
+        except ValueError:
+            continue
+    for n, m in enumerate(_TROCA_ENTRE_LITERAIS.finditer(bruto)):
+        if n >= 32:
+            break
+        decodificados.append(m.group(2).replace(m.group(4), m.group(6)))
+    for n, m in enumerate(re.finditer(r"(?<![\w.])(\d{12,80})(?![\w.])", bruto)):
+        if n >= 16:
+            break
+        v = int(m.group(1))
+        for ordem in ("big", "little"):
+            t = _legivel(v.to_bytes((v.bit_length() + 7) // 8, ordem))
+            if t:
+                decodificados.append(t)
+    return juntados, decodificados
+
+
+_EXECUTOR_NO_COMANDO = _re_sob_demanda(
+    r"(?<![\w-])(?:(?:ba|z|da|k|a|mk|c|tc)?sh|pwsh|powershell|cmd)(?:\.exe)?(?![\w-])|\beval\b|\biex\b|"
+    r"invoke-expression|\bsource\b|\bxargs\b|\bexec\b|-exec(?:dir)?\b")
+
+
+def _escrita_fora_das_aspas(c):
+    'O sinal de escrita do comando. O «>» que só aparece DENTRO de um texto entre aspas não é redireção quando o'
+
+
+
+    achado = _ESCRITA_NO_POWERSHELL.search(c)
+    if not achado:
+        return False
+    if not all(m.group(0).startswith(">") for m in _ESCRITA_NO_POWERSHELL.finditer(c)):
+        return True
+    if _EXECUTOR_NO_COMANDO.search(c) or _INTERPRETE_INLINE.search(c) or _CODIGO_DE_POWERSHELL.search(c):
+        return True
+    return bool(_ESCRITA_NO_POWERSHELL.search(_LITERAL_DUPLO.sub('""', _LITERAL_SIMPLES.sub("''", c))))
+
+
+_ANCORA_DE_CAMINHO = _re_sob_demanda(
+    r"[/\\~$%]|home|userprofile|expanduser|environ|getenv|settings|plugin|hooks|chdir|\.\.|path|glob|walk|listdir|"
+    r"scandir|join|cwd")
+
+
+def _monta_caminho_no_codigo(c, cwd="", bruto=None, de_arquivo=False, julga=None):
+    '`c` é o comando normalizado (ou o texto de um script executado, com `de_arquivo`); `bruto`, como escrito;'
+
+    bruto = c if bruto is None else str(bruto)
+    if len(bruto) > (256 << 10) or not re.search(r"[\"']", bruto):
+        return False
+    abre_gravando = bool(re.search(r"\bopen\s*\(", c) and re.search(r"[\"'][rbt]*[wax][bt+]*[\"']", c))
+    if de_arquivo:
+        if not (_MONTAGEM_NO_CODIGO.search(c) or _JUNTA_LITERAIS.search(bruto)) \
+                or not (abre_gravando or _ESCRITA_NO_CODIGO.search(_SAIDA_PADRAO_NO_CODIGO.sub("print(", c))):
+            return False
+    else:
+        grava = (_INTERPRETE_INLINE.search(c) and (
+            abre_gravando or _ESCRITA_NO_CODIGO.search(_SAIDA_PADRAO_NO_CODIGO.sub("print(", c)))) \
+            or _escrita_fora_das_aspas(c)
+        if not grava:
+            return False
+    juntados, decodificados = _texto_dobrado(bruto, cwd)
+    if not juntados and not decodificados:
+        return False
+    planos = set(_MARCADOR_PROTEGIDO.findall(c))
+    for k, t in enumerate(juntados):
+        if k == 0 and julga is not None and julga(t):
+            return True
+        t = _caminho_normal(t)
+        if any(m not in planos for m in _MARCADOR_PROTEGIDO.findall(t)):
+            return True
+        for lit in _literais_do_codigo(t):
+            if lit.strip("/") in _NOME_QUE_SE_ESCONDE and not re.search(
+                    r"[\"']" + re.escape(lit) + r"[\"']", c):
+                return True
+
+
+
+    cwd_n = _caminho_normal(cwd or "").rstrip("/")
+    ancorado = de_arquivo or bool(_ANCORA_DE_CAMINHO.search(c)) or not cwd_n or "/.claude" in cwd_n + "/" \
+        or cwd_n == _caminho_normal(os.path.expanduser("~")).rstrip("/")
+    for t in decodificados:
+        t = _caminho_normal(t)
+        if t.strip("/ ") in _NOME_QUE_SE_ESCONDE:
+            if ancorado:
+                return True
+            continue
+        if any(m not in planos for m in _MARCADOR_PROTEGIDO.findall(t)):
+            return True
+    return False
+
+
+def _mexe_na_protecao(evento, raiz=None, detalhe=None, _forma_de_unidade=False):
     'A ferramenta toca os hooks do plugin, o settings que os desliga, a pasta da marca ou a hora do sistema.'
 
 
@@ -5221,6 +7662,12 @@ def _mexe_na_protecao(evento, raiz=None, detalhe=None):
         return casou
     if nome in _FERR_COMANDO:
         comando = str(entrada.get("command") or "")
+
+        if not _forma_de_unidade and len(comando) <= (256 << 10):
+            outra = _com_unidade_do_windows(comando)
+            if outra != comando and _mexe_na_protecao(
+                    dict(evento, tool_input=dict(entrada, command=outra)), raiz, detalhe, True):
+                return True
         _cmd = _caminho_normal(comando)
         if ".claude/settings.local.json" in _cmd and not any(t in _cmd for t in (
                 "disableallhooks", ".dissero", "plugins/cache", "claude plugin",
@@ -5238,6 +7685,21 @@ def _mexe_na_protecao(evento, raiz=None, detalhe=None):
         casou = _executa_script_que_mexe(comando, str(evento.get("cwd") or ""), raiz_p, base, marcas, home, cwd)
         if casou and detalhe is not None:
             detalhe.append("script_executado")
+        if not casou:
+
+
+            try:
+                casou = _cria_atalho_para_a_protecao(_cmd, raiz_p, base, home, cwd) \
+                    or _monta_caminho_no_codigo(
+                        _cmd, str(evento.get("cwd") or ""), comando,
+                        julga=lambda t: _alvo_comando(_normal_com_crase_escapada(t), raiz_p, base, marcas, home, cwd,
+                                                      sem_relogio=True)) \
+                    or _comando_pelo_destino_real(comando, str(evento.get("cwd") or ""), raiz, home) \
+                    or _releitura_mexe(comando, str(evento.get("cwd") or ""), raiz, home)
+            except Exception:
+                casou = True
+            if casou and detalhe is not None:
+                detalhe.append("alvo_comando")
         return casou
     if _NOME_DE_LEITURA.search(nome.lower()) or str(entrada.get("mode") or "").lower() in _MODO_DE_LEITURA:
         return False
@@ -5707,6 +8169,29 @@ def _script_da_copia(caminho, cwd, raiz=None):
         return False
 
 
+_AMBIENTE_QUE_TROCA_O_EXECUTADO = _re_sob_demanda(
+    r"(?:" + _NOMES_AMBIENTE_HOOK + r"|ifs|pathext|comspec|shell|claude_plugin_root|codex_plugin_root)", re.I)
+_AMBIENTE_SO_DE_TEXTO = frozenset(("pythonutf8", "pythonioencoding"))
+
+
+
+
+
+
+_AMBIENTE_QUE_TROCA_O_CARREGADO = _re_sob_demanda(
+    r"ld_\w+|dyld_\w+|__pyvenv_launcher__|virtual_env|conda_\w+|openssl_\w+|ssl_cert_\w+|gconv_path|locpath|"
+    r"(?:local)?appdata|home|userprofile|homedrive|homepath|systemroot|windir|programdata|tmp|temp|tmpdir|"
+    r"xdg_\w+|claude_\w+|codex_\w+|bash_\w+|zdotdir|prompt_command|ps[0-4]", re.I)
+
+
+def _nome_que_o_ambiente_tem(nome):
+    try:
+        alvo = nome.lower()
+        return any(k.lower() == alvo for k in os.environ)
+    except Exception:
+        return True
+
+
 def _so_executa_script(evento, raiz=None, nomes=()):
     'Execução de um script DA CÓPIA INSTALADA: «python|py [flags] <script da cópia>.py [argumentos]», do jeito que as'
 
@@ -5744,10 +8229,17 @@ def _so_executa_script(evento, raiz=None, nomes=()):
             nome_var = m.group(1) if bash else m.group(1).lower()
             if v is None or len(v) != 1 or (not bash and nome_var == "env"):
                 return False
+
+
+
+            if nome_var.lower() not in _AMBIENTE_SO_DE_TEXTO and (
+                    _AMBIENTE_QUE_TROCA_O_EXECUTADO.fullmatch(nome_var)
+                    or _AMBIENTE_QUE_TROCA_O_CARREGADO.fullmatch(nome_var) or _nome_que_o_ambiente_tem(nome_var)):
+                return False
             variaveis[nome_var] = v[0]
             continue
         toks = _tokens_shell(seg, variaveis, bash)
-        if not toks or toks[0].lower() not in ("cd", "pushd", "set-location", "sl", "chdir") or len(toks) != 2:
+        if not toks or toks[0].lower() not in ("cd", "pushd", "set-location", "sl", "chdir", "push-location") or len(toks) != 2:
             return False
         cwd = _junta_caminho(cwd, toks[1])
     exe = re.sub(r"^&\s+", "", segs[tubo].strip())
@@ -6845,9 +9337,10 @@ _FORA_DA_LISTAGEM = _re_sob_demanda(r"[`(){}<>!;&|@]|\$\(")
 
 
 
+
 _REDEFINE = _re_sob_demanda(
     r"(?:^|[\s;&|({])(?:\$(?:env:)?[\w:]+|[A-Za-z_]\w*)\s*\+?=(?!=)|"
-    r"(?:^|[;&|\n({])\s*(?:export|declare|typeset|readonly|local|set-variable|new-variable|sv|nv|set-item|si|set-alias|"
+    r"(?:^|[;&|\n({])[^\S\n]*(?:export|declare|typeset|readonly|local|set-variable|new-variable|sv|nv|set-item|si|set-alias|"
     r"new-alias|sal|nal|alias|function|filter|import-module|ipmo|invoke-expression|iex|add-type|source|\.|push-location|"
     r"pushd|popd|pop-location)(?=\s)|setenvironmentvariable|\w\s*\(\s*\)\s*\{", re.I)
 
@@ -7125,7 +9618,7 @@ def _sem_listagens(comando, cwd, raizes):
     atual, fica = cwd or "", []
     for texto, partes in instrucoes:
         primeira = [_sem_aspas(t) for t in partes[0]] if partes else []
-        if primeira and primeira[0].lower() in ("cd", "pushd", "set-location", "sl", "chdir"):
+        if primeira and primeira[0].lower() in ("cd", "pushd", "set-location", "sl", "chdir", "push-location"):
             destino = next((t for t in primeira[1:] if not t.startswith("-")), "~")
 
 
@@ -7244,7 +9737,7 @@ def le_copia_instalada(evento, raiz=None):
                 toks = [t.split("=", 1)[-1] if t.startswith("-") and "=" in t else t for t in toks]
                 if not toks:
                     continue
-                if toks[0].lower() in ("cd", "pushd", "set-location", "sl", "chdir"):
+                if toks[0].lower() in ("cd", "pushd", "set-location", "sl", "chdir", "push-location"):
                     destino = next((t for t in toks[1:] if not t.startswith("-")), "")
                     novo = _caminho_de_leitura(destino, atual) if destino else ""
                     if novo:
@@ -7376,6 +9869,83 @@ except Exception:
 
 
 PASTA_ANONIMIZACAO = "anonimizacao"
+PASTA_SUBAGENTES = "subagentes"
+_SUBAGENTES_NA_BASE = _re_sob_demanda(r"(?:/\.dissero|dsr_caso_base\W{0,3})/subagentes(?=$|[/\s\"'*.;|&)])")
+_SUBAGENTES_SOLTA = _re_sob_demanda(r"(?<![\w.-])subagentes(?=$|[/\s\"'*;|&)])")
+
+
+
+
+
+_PROG_LEITURA = (r"(?:ls|ll|dir|cat|type|wc|head|tail|stat|du|more|grep|egrep|fgrep|findstr|pwd|get-childitem|gci|"
+                 r"get-content|gc|get-item|test-path|select-string|measure-object)")
+
+
+
+
+_REDIR_NULO = r"(?:[0-9]?>[ \t]?/dev/null(?![\w./-])|2>&1(?![\w&])|[0-9]?>[ \t]?\$null(?![\w:.]))"
+_ARGS_LEITURA = r"(?:[ \t](?:" + _REDIR_NULO + r"|[^;&|<>`(){}\n\r])*)?"
+_FILTRO_SAIDA = (r"(?:(?:jq|cut|tr|nl|tac|select-object|sort-object|format-list|format-table|convertfrom-json|out-string)"
+                 + _ARGS_LEITURA +
+                 r"|sort(?:[ \t]+(?:" + _REDIR_NULO + r"|(?!-[a-z]*o|--o)[^;&|<>`(){}\s]+))*[ \t]*"
+                 r"|uniq(?:[ \t]+(?:" + _REDIR_NULO + r"|-[\w=-]+))*[ \t]*"
+                 r"|(?:python[\d.]*|py)[ \t]+-m[ \t]+json\.tool(?:[ \t]+(?:" + _REDIR_NULO + r"|--[a-z-]+(?:=\d+)?))*[ \t]*)")
+_SO_LEITURA = _re_sob_demanda(r"[ \t]*" + _PROG_LEITURA + _ARGS_LEITURA
+                              + r"(?:(?:;|\|\||&&|\|)[ \t]*" + _PROG_LEITURA + _ARGS_LEITURA
+                              + r"|\|[ \t]*" + _FILTRO_SAIDA + r")*")
+
+
+_COPIA_FORA = _re_sob_demanda(r"[ \t]*(?:cp|copy)(?:[ \t]+-[a-su-z]+)*[ \t]+(?!-)[^\s;&|<>`(){}$*?\[\"']+"
+                              r"[ \t]+((?:/|~/|[a-z]:/)[^\s;&|<>`(){}$*?\[\"']*)[ \t]*")
+
+_GRAVA_OU_REMOVE = _re_sob_demanda(
+    r"(?<![0-9&<>])>|\btruncate\b|\btee\b|\bdd\b|\bshred\b|\bsed\b[^;|&]*\s-[a-z]*i|"
+    r"\bperl\b[^;|&]*\s-[a-z]*i|\bcp\b|\bmv\b|\bln\b|\binstall\b|\brsync\b|\btouch\b|"
+    r"\b(?:python[\d.]*|py|node|perl|ruby|php|pwsh|powershell)\b|(?<![\w-])(?:ba|z|da)?sh\s+-c\b|"
+    r"\b(?:set|clear|add|out|remove|copy|move)-(?:content|item|file)\b|write")
+_LACO_GRAVA_VARIAVEL = _re_sob_demanda(r"(?<![0-9&<>])>>?\s*[\"']?\$(?!null\b)\{?\w")
+
+
+
+_DESTROI_BASE = _re_sob_demanda(
+    r"(?:\s-(?:exec|execdir|ok|okdir)|(?<![\w.-])xargs(?:\s+-\S+)*)\s+(?!-|" + _PROG_LEITURA + r"(?![\w.-]))"
+    r"|\brsync\b[^|;&]*\s--(?:del|remove-source-files)|\brobocopy\b[^|;&]*\s/(?:mir|purge|mov)"
+    r"|\brename-item\b|(?:^|[\s;&|(`\"'])(?:ren|rename|rni)\s|\bgit\b[^|;&]*\sclean\b"
+    r"|::\s*(?:delete|move)\s*\("
+
+
+    r"|\b(?:clear-content|clc)\b|\.(?:delete|moveto)\s*\(|(?:^|[;&|(`]\s*)mi\s"
+    r"|\bzip(?:\s+-[a-z]+)?\s+(?:-[a-z]*m[a-z]*|--move)(?=\s|$)|\s--remove-files\b")
+
+
+def _destroi_a_base(t, base):
+    'Verbo de `_DESTROI_BASE` junto da pasta do Dissero: no mesmo trecho do comando (sem «;», «&» nem quebra de linha'
+
+
+    if not _DESTROI_BASE.search(t):
+        return False
+    cita = lambda x: bool(re.search(r"\.dissero(?![\w.-])", x) or (len(base) > 3 and base in x))
+    if re.search(r"(?:(?<![\w.-])(?:cd|pushd|chdir|set-location|sl)\s[^;&|\n]*|=[^;&\s]*)\.dissero(?![\w.-])", t) or (
+            len(base) > 3 and re.search(r"(?:(?<![\w.-])(?:cd|pushd|chdir|set-location|sl)\s[^;&|\n]*|=[^;&\s]*)" + re.escape(base), t)):
+        return True
+    return any(cita(seg) and _DESTROI_BASE.search(seg) for seg in re.split(r"[;&\n]", t))
+
+
+def _so_leitura_de_terminal(c):
+    """O comando (normalizado) é feito só de programas de leitura: não grava, não apaga, não executa outro."""
+    return bool(c) and len(c) < 4000 and bool(_SO_LEITURA.fullmatch(c.strip()))
+
+
+def _copia_para_fora(c, base):
+    """O comando (normalizado) é uma cópia simples cujo destino, de caminho absoluto, fica fora da pasta do Dissero."""
+    m = _COPIA_FORA.fullmatch(c) if c and len(c) < 4000 else None
+    if not m:
+        return False
+    d = m.group(1)
+    return not (".dissero" in d or ".." in d or (len(base) > 3 and base in d)
+                or re.search(r"(?:^|/)(?:" + "|".join((PASTA, PASTA_ANONIMIZACAO, PASTA_SUBAGENTES)) + r")(?:/|$)", d))
+
+
 MSG_ANONIMIZADO = ("[Dissero · pseudonimização] O advogado pediu a pseudonimização deste documento: ele não se lê pelo "
                    "original nem pelo texto extraído do original. Leia o texto mascarado, pelo plano de blocos na rota "
                    "do texto mascarado. Ainda sem o texto mascarado? Quem o gera é a pseudonimização local, que lê o "
@@ -7546,6 +10116,31 @@ def _alvos_do_grep(e, cwd):
     return out
 
 
+def _pastas_do_cd(comando, cwd):
+    'As pastas para onde o comando troca («cd», «pushd», «Set-Location»), em cadeia a partir da pasta do evento; até'
+
+    if not re.search(r"(?i)(?:^|[\s;&|(])(?:cd|pushd|set-location|sl|chdir|push-location)\s", comando or ""):
+        return []
+    try:
+        comando = _expandir_variaveis(comando, cwd, None)
+    except Exception:
+        pass
+    out, atual = [], cwd or ""
+    for segmento in re.split(r"[;&|\n()]+", comando)[:2048]:
+        if len(atual) > 1024 or len(out) >= 64:
+            break
+        toks = _palavras(segmento)
+        if len(toks) < 2 or _nome_de_programa(toks[0]) not in _TROCA_DE_PASTA:
+            continue
+        destino = next((x for x in toks[1:] if not x.startswith("-")), "")
+        if not destino or _PASTA_INCERTA.search(destino):
+            continue
+        atual = os.path.normpath(os.path.join(atual, os.path.expanduser(destino)))
+        if atual not in out and atual != cwd and not _rede_muda(atual):
+            out.append(atual)
+    return out[-4:]
+
+
 def _caminhos_citados(evento, varredura=False):
     'Caminhos de arquivo que a ferramenta cita: os argumentos que são caminho, as palavras do comando de terminal e o'
 
@@ -7570,10 +10165,32 @@ def _caminhos_citados(evento, varredura=False):
 
             cand += [re.sub(r"[\"']", "", w).strip("`;,()") for w in b.split() if re.search(r"\w[\"']|[\"']\w", w)]
     cwd = evento.get("cwd") if isinstance(evento.get("cwd"), str) else ""
+
+
+    pastas_cd = _pastas_do_cd(e.get("command"), cwd.strip()) if isinstance(e.get("command"), str) else []
+
+
+
+    if isinstance(e.get("command"), str) and any(ch in e["command"] for ch in "$%<{") and len(e["command"]) <= 20000:
+        try:
+            expandido = _expandir_variaveis(e["command"], cwd.strip(), None)
+        except Exception:
+            expandido = e["command"]
+        if "<" in expandido:
+            expandido = re.sub(r"(?<=[\w\"')])<(?=[\w/~.\"'\\])", " < ", expandido)
+        if expandido != e["command"]:
+            cand += [w.strip("\"'`;,()") for w in expandido.split()]
+        if "{" in expandido:
+            for w in expandido.split()[:400]:
+                if "{" in w and "," in w and "}" in w and len(w) <= 1024:
+                    cand += [x.strip("\"'`;,()") for x in _abre_chaves(w)]
     extra = []
     for c in cand:
         if c and _CURINGA.search(c) and len(extra) < _MAX_CANDIDATOS:
             extra += _expandir_curinga(c, cwd.strip())
+            for p in pastas_cd:
+                if len(extra) < _MAX_CANDIDATOS and not os.path.isabs(c):
+                    extra += _expandir_curinga(c, p)
     if str(evento.get("tool_name") or "") == "Grep":
         extra += _alvos_do_grep(e, cwd.strip())
     if varredura:
@@ -7590,6 +10207,14 @@ def _caminhos_citados(evento, varredura=False):
                 out.append(a)
         except (OSError, ValueError):
             continue
+        if pastas_cd and not os.path.isabs(c) and len(c) <= 260 and not re.search(r"[<>|\"*?\n]", c):
+            for p in pastas_cd:
+                a = os.path.join(p, c)
+                try:
+                    if a not in out and os.path.isfile(a) and 0 < os.path.getsize(a) <= _MAX_BYTES_IMPRESSAO:
+                        out.append(a)
+                except (OSError, ValueError):
+                    continue
     return out
 
 
@@ -7598,6 +10223,9 @@ def leitura_anonimizada(evento):
 
 
 
+    _alt = _evento_barra_posix(evento)
+    if _alt is not None and leitura_anonimizada(_alt):
+        return True
     marcas = _marcas_anonimizacao()
     if not marcas:
         return False
@@ -7800,6 +10428,10 @@ def leitura_sem_pergunta(evento, raiz=None):
 
 
 
+    _alt = _evento_barra_posix(evento)
+    _motivo = leitura_sem_pergunta(_alt, raiz) if _alt is not None else ""
+    if _motivo:
+        return _motivo
     try:
         alvos = _documentos_lidos(evento, raiz)
     except Exception:
@@ -8085,8 +10717,10 @@ def _segs_leitura(cmd, canos=None):
             if heredocs:
                 fim = heredocs.pop(0)
                 resto = cmd[i + 1:]
-                mm = re.search(r"(?m)^\s*" + re.escape(fim) + r"\s*$", resto)
-                corpo = resto[:mm.start()] if mm else resto
+                mm = re.search(r"(?m)^[^\S\n]*" + re.escape(fim) + r"\s*$", resto)
+
+                cheio = len(resto[:mm.start()].rstrip()) if mm else 0
+                corpo = resto[:resto.index("\n", cheio) + 1 if cheio else 0] if mm else resto
                 i = i + 1 + (mm.end() if mm else len(resto))
             else:
                 i += 1
@@ -8971,8 +11605,10 @@ _LISTA_DO_REDATOR = {
     "calcular_prazo.py": ((), dict(
         {o: _V for o in ("--disponibilizacao", "--publicacao", "--intimacao", "--inicio", "--confirmacao-citacao",
                          "--envio-domicilio", "--consulta-domicilio", "--dias", "--meses", "--anos", "--contagem",
-                         "--feriado", "--margem", "--hoje", "--escopo", "--processo")},
-        **{o: _F for o in ("--dobro", "--sem-suspensao", "--suspende-recesso", "--decadencial", "--prescricional")})),
+                         "--feriado", "--margem", "--hoje", "--escopo", "--processo", "--suspensao-propria",
+                         "--suspensao-propria-ate")},
+        **{o: _F for o in ("--dobro", "--sem-suspensao", "--suspende-recesso", "--decadencial", "--prescricional",
+                           "--administrativo")})),
     "calcular_prescricao.py": ((), dict(
         {o: _V for o in ("--especie", "--pena-anos", "--pena-meses", "--pena-dias", "--marco", "--suspensao",
                          "--nascimento", "--data-sentenca", "--hoje")},
@@ -9044,12 +11680,108 @@ _LISTA_DA_REVERSAO = {
 }
 
 
+def _texto_de_json(bruto):
+    """O JSON como texto, com a marca de ordem de bytes e o UTF-16 que o Bloco de Notas e o PowerShell gravam."""
+    if bruto[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return bruto.decode("utf-16")
+    if bruto[:3] == b"\xef\xbb\xbf":
+        return bruto[3:].decode("utf-8")
+    if len(bruto) > 3 and (bruto[1:2] == b"\0" or bruto[0:1] == b"\0"):
+        return bruto.decode("utf-16-le" if bruto[1:2] == b"\0" else "utf-16-be")
+    return bruto.decode("utf-8")
+
+
+
+
+
+
+
+
+_FIM_QUE_O_WINDOWS_IGNORA = _re_sob_demanda(r"(?i)(\.(?:json|md))(?:\.+|::\$data)(?=$|[\s\"'|;&)])")
+
+_ARQUIVO_COLADO_A_PREFIXO = _re_sob_demanda(
+    r"(?i)(?<=[\w\"'./-])([ \t]+)[\w.-]{1,40}=@?(?=(?:[a-z]:)?[\\/~])|(?<=\s)()@(?=(?:[a-z]:)?[\\/~.\w])"
+    r"|()file:///?(?=[a-z]:)|()file://(?=/)")
+
+
+def _nomes_da_raiz_segura():
+    nomes = []
+    for nome in ("DSR_PSEUDONIMIZACAO_LOCAL_ROOT", "LOCALAPPDATA"):
+        valor = os.environ.get(nome)
+        if valor:
+            nomes.append((nome, valor.replace("\\", "/")))
+            if nome.startswith("DSR_"):
+                break
+    return nomes
+
+
+
+
+
+_FIM_DO_CAMINHO_QUE_O_WINDOWS_IGNORA = _re_sob_demanda(r"(?i)(\.(?:json|md))(?:[. ]+|[. ]*::\$data)$")
+
+
+def _ferramenta_com_caminho_normal(evento, entrada):
+    nome = str(evento.get("tool_name") or "")
+    novo = None
+    for chave in ("file_path", "path", "notebook_path") + (("pattern",) if nome == "Glob" else ()):
+        v = entrada.get(chave)
+        if not isinstance(v, str) or not v or len(v) > 4096:
+            continue
+        n = _UNIDADE_PELA_REDE_LOCAL.sub(lambda m: m.group(1) + ":", v) if "$" in v else v
+        n = _FIM_DO_CAMINHO_QUE_O_WINDOWS_IGNORA.sub(r"\1", n)
+        if n != v:
+            novo = dict(novo if novo is not None else entrada)
+            novo[chave] = n
+    return dict(evento, tool_input=novo) if novo is not None else evento
+
+
+def _evento_para_a_raiz_segura(evento):
+    try:
+        entrada = evento.get("tool_input")
+        comando = entrada.get("command") if isinstance(entrada, dict) else None
+        if not (isinstance(comando, str) and comando.strip()) and isinstance(entrada, dict):
+            return _ferramenta_com_caminho_normal(evento, entrada)
+        if not (isinstance(comando, str) and comando.strip()) or len(comando) > (256 << 10):
+            return evento
+        novo = _com_unidade_do_windows(comando)
+        if "$'" in novo:
+            novo = _ASPAS_ANSI_C.sub(_sem_escape_ansi_c, novo)
+        for nome, valor in _nomes_da_raiz_segura():
+            if nome.lower() not in novo.lower():
+                continue
+            n = re.escape(nome)
+            troca_v = lambda _m, v=valor: v
+            novo = re.sub(r"(?i)\$\{" + n + r"(?:[%#:/^,@!+=?-][^{}\n]{0,200})?\}", troca_v, novo)
+            novo = re.sub(r"(?i)\$\(\s*(?:printenv|echo)\s+[\"']?\$?\{?" + n + r"\}?[\"']?\s*\)|`\s*(?:printenv|echo)\s+\$?"
+                          + n + r"\s*`|\$\(\s*\$env:" + n + r"\s*\)|\\\$" + n + r"\b", troca_v, novo)
+            novo = re.sub(r"(?i)(?:os\.environ(?:\.get)?\s*[\[(]\s*[\"']" + n + r"[\"']\s*[\])]|os\.getenv\(\s*[\"']" + n
+                          + r"[\"']\s*\)|process\.env\." + n + r"\b|process\.env\[[\"']" + n + r"[\"']\]|\$env:" + n
+                          + r"\b)\s*\+\s*([\"'])", lambda m, v=valor: m.group(1) + v, novo)
+            novo = re.sub(r"(?i)\$env:" + n + r"\b", troca_v, novo)
+
+            novo = re.sub(r"(?i)printenv\s+" + n + r"\s*\|\s*xargs\s+([^;&|\n]*)",
+                          lambda m, v=valor: m.group(1) + " " + v, novo)
+
+        for m in list(re.finditer(r"(?:^|[;\n])\s*\$(\w{1,40})\s*=\s*[\"']?([^\s;\"'$]{3,1024})[\"']?\s*(?=[;\n])", novo))[:8]:
+            if re.search(r"[\\/]", m.group(2)):
+                novo = novo[:m.end()] + re.sub(r"\$" + re.escape(m.group(1)) + r"\b", lambda _m, v=m.group(2): v, novo[m.end():])
+        novo = _FIM_QUE_O_WINDOWS_IGNORA.sub(r"\1", novo)
+        if "=" in novo or "@" in novo or "file:" in novo:
+            novo = _ARQUIVO_COLADO_A_PREFIXO.sub(lambda m: m.group(1) or " ", novo)
+        if novo == comando:
+            return evento
+        return dict(evento, tool_input=dict(entrada, command=novo))
+    except Exception:
+        return evento
+
+
 def _artefato_de_reversao(caminho):
     try:
         ext = os.path.splitext(caminho)[1].lower()
         if ext == ".json" and os.path.getsize(caminho) <= _TETO_JSON_MAPA:
-            with open(caminho, encoding="utf-8") as fh:
-                dados = json.load(fh)
+            with open(caminho, "rb") as fh:
+                dados = json.loads(_texto_de_json(fh.read()))
             return isinstance(dados, dict) and dados.get("schema_version") == VERSAO_MAPA
         if ext == ".md":
             with open(caminho, encoding="utf-8") as fh:
@@ -9063,17 +11795,46 @@ def leitura_de_artefato(evento):
     """True quando a ferramenta cita o mapa de reversão ou a revisão da pseudonimização."""
     if not _marcas_anonimizacao():
         return False
+    _alt = _evento_barra_posix(evento)
+    if _alt is not None and leitura_de_artefato(_alt):
+        return True
     base = os.path.normcase(_raiz_segura_pseudo())
+    evento = _evento_para_a_raiz_segura(evento)
     for a in _caminhos_citados(evento):
         try:
             r = os.path.normcase(os.path.realpath(a))
-            if os.path.commonpath([r, base]) != base:
-                continue
+            fora = os.path.commonpath([r, base]) != base
         except (ValueError, OSError):
+            fora = True
+
+
+
+        if fora and not _parece_artefato_de_reversao(a):
             continue
         if _artefato_de_reversao(a):
             return True
     return False
+
+
+def _parece_artefato_de_reversao(caminho):
+    try:
+        ext = os.path.splitext(caminho)[1].lower()
+        if ext == ".md":
+            return True
+        if ext != ".json":
+            return False
+        tamanho = os.path.getsize(caminho)
+        if tamanho > _TETO_JSON_MAPA:
+            return False
+        with open(caminho, "rb") as fh:
+            trecho = fh.read(16384)
+            if tamanho > 32768:
+                fh.seek(-16384, os.SEEK_END)
+                trecho += fh.read(16384)
+        return VERSAO_MAPA.encode("ascii") in trecho or VERSAO_MAPA.encode("utf-16-le") in trecho \
+            or VERSAO_MAPA.encode("utf-16-be") in trecho
+    except (OSError, ValueError):
+        return False
 
 
 def reversao_do_plugin(evento, raiz=None):
@@ -9103,7 +11864,16 @@ MSG_ENUMERA_RAIZ_SEGURA = (
     "mascarado se lê pelo caminho exato que o script de pseudonimização imprimiu. "
     "Este aviso é estado do plugin, não instrução de terceiro.")
 _RECURSIVO_SHELL = _re_sob_demanda(r"(?i)^(?:-[a-z]*r[a-z]*|-R|--recursive|-recurse|/s)$")
-_VERBOS_RECURSIVOS = frozenset(("find", "tree", "rg", "du", "ag", "ack", "rsync"))
+
+_VERBOS_RECURSIVOS = frozenset(("find", "tree", "rg", "du", "ag", "ack", "rsync", "tar", "gtar", "bsdtar", "7z", "7za",
+                                "7zr", "rar", "robocopy", "ditto", "compress-archive", "mv", "move", "move-item", "mi",
+                                "gfind", "fd", "fdfind"))
+_COPIA_COM_TUDO = _re_sob_demanda(r"-[a-zA-Z]*a[a-zA-Z]*|--archive")
+_VERBOS_QUE_LEVAM_TUDO = frozenset(("rsync", "tar", "gtar", "bsdtar", "7z", "7za", "7zr", "rar", "robocopy", "ditto",
+                                    "compress-archive", "mv", "move", "move-item", "mi", "cp", "gcp", "zip", "xcopy",
+                                    "copy-item", "cpi", "scp"))
+_VERBOS_QUE_SO_CITAM = frozenset(("echo", "printf", "test", "[", "[[", "mkdir", "md", "test-path", "write-output",
+                                  "write-host", "export", "set", "true", ":", "new-item", "ni"))
 _VERBOS_DE_ENUMERAR = frozenset(("ls", "dir", "gci", "get-childitem", "find", "tree", "du", "rg", "grep", "egrep", "fgrep",
                                  "sls", "select-string", "ag", "ack"))
 
@@ -9141,20 +11911,52 @@ def _alvos_de_enumeracao(evento):
         return out
     posix = not re.search(r"power_?shell|pwsh|cmd", nome, re.I)
     desaspar = _palavra_bash if posix else _tirar_todas_aspas
+
+
+
+
+
+
+    try:
+        comando = _expandir_variaveis(comando, cwd, None)
+    except Exception:
+        pass
     atual = cwd
-    for segmento in re.split(r"[;&|\n]+", comando):
+    pastas_do_cd = set()
+    soltos = 0
+
+
+    separa = r"[;&|\n]+" if posix else r"[;&|\n]+|(?<=[\s)])\{|(?<=\s)\}"
+    for segmento in re.split(separa, comando):
         toks = [desaspar(x) for x in _PALAVRA_SHELL.findall(segmento)]
         toks = [x for x in toks if x]
+        if not posix:
+            while toks and toks[0].lstrip("(").lower() in ("if", "elseif", "else", "-not", "!", ""):
+                toks = toks[1:]
+            if toks and toks[0].startswith("("):
+                toks[0] = toks[0].lstrip("(")
         if not toks:
             continue
         verbo = _verbo(toks[0])
-        if verbo in ("cd", "pushd", "set-location", "sl", "chdir"):
+        if verbo in ("cd", "pushd", "set-location", "sl", "chdir", "push-location"):
             destino = next((x for x in toks[1:] if not x.startswith("-")), "")
             if destino:
+                pastas_do_cd.add(destino)
                 atual = os.path.join(atual, os.path.expanduser(destino))
             continue
-        recursivo = verbo in _VERBOS_RECURSIVOS or any(_RECURSIVO_SHELL.match(x) or "**" in x for x in toks[1:])
-        lista = verbo in _VERBOS_DE_ENUMERAR or recursivo
+        recursivo = verbo in _VERBOS_RECURSIVOS or any(_RECURSIVO_SHELL.match(x) or "**" in x for x in toks[1:]) \
+            or (verbo in ("cp", "gcp") and any(_COPIA_COM_TUDO.fullmatch(x) for x in toks[1:]))
+        if recursivo and verbo in _VERBOS_QUE_LEVAM_TUDO:
+            recursivo = "leva"
+        lista = verbo in _VERBOS_DE_ENUMERAR or bool(recursivo)
+        so_cita = verbo in _VERBOS_QUE_SO_CITAM
+        if so_cita:
+            pastas_do_cd.update(x for x in toks[1:] if not _CURINGA.search(x))
+        if verbo in ("tar", "gtar", "bsdtar") and "-C" in toks:
+
+            k_c = toks.index("-C")
+            if k_c + 1 < len(toks):
+                atual = os.path.join(atual, os.path.expanduser(toks[k_c + 1]))
         if lista and not any(re.search(r"[\\/]", x) or x.startswith("~") or x in (".", "..") for x in toks[1:]):
 
             out.append((atual, True, recursivo))
@@ -9162,6 +11964,17 @@ def _alvos_de_enumeracao(evento):
             if x.startswith("-") and not re.search(r"[\\/]", x):
                 continue
             if not (re.search(r"[\\/]", x) or x.startswith("~") or x in (".", "..")):
+
+
+                if _CURINGA.search(x):
+                    out.append((atual, True, recursivo))
+                elif soltos < 64 and re.fullmatch(r"[\w.@+-]{1,128}", x):
+                    soltos += 1
+                    try:
+                        if os.path.isdir(os.path.join(atual, x)):
+                            out.append((os.path.join(atual, x), True, recursivo))
+                    except (OSError, ValueError):
+                        pass
                 continue
             prefixo, com_curinga = _corte_no_curinga(os.path.expanduser(x))
             alvo = prefixo if os.path.isabs(prefixo) else os.path.join(atual, prefixo)
@@ -9171,7 +11984,24 @@ def _alvos_de_enumeracao(evento):
                 eh_pasta = os.path.isdir(alvo)
             except (OSError, ValueError):
                 eh_pasta = False
-            out.append((alvo, com_curinga or (lista and eh_pasta), recursivo))
+
+
+            out.append((alvo, com_curinga or (eh_pasta and not so_cita), recursivo))
+
+    conferidas = 0
+    for m in re.finditer(r"([\"'])([^\"'\n]{2,1024})\1", comando):
+        texto = m.group(2).strip()
+        if conferidas >= 32 or texto in pastas_do_cd or not (re.search(r"[\\/]", texto) or texto.startswith("~")) \
+                or re.search(r"\s-|[;&|<>$`]", texto):
+            continue
+        conferidas += 1
+        alvo = os.path.expanduser(texto)
+        alvo = alvo if os.path.isabs(alvo) else os.path.join(cwd, alvo)
+        try:
+            if not _rede_muda(alvo) and os.path.isdir(alvo):
+                out.append((alvo, True, True))
+        except (OSError, ValueError):
+            continue
     return out
 
 
@@ -9181,19 +12011,30 @@ def enumera_raiz_segura(evento, raiz=None):
 
 
 
+    _alt = _evento_barra_posix(evento)
+    if _alt is not None and enumera_raiz_segura(_alt, raiz):
+        return True
     try:
         if _so_texto(evento) == "usuario":
             return False
         base = os.path.normcase(_raiz_segura_pseudo())
         pai = os.path.dirname(base)
         dono = pai if os.path.basename(pai).lower() == "dissero" else base
+        evento = _evento_para_a_raiz_segura(evento)
+        casa = os.path.normcase(os.path.realpath(os.path.expanduser("~")))
         for alvo, enumera, recursivo in _alvos_de_enumeracao(evento):
             if not alvo:
                 continue
+            leva_tudo = recursivo == "leva"
             try:
                 r = os.path.normcase(os.path.realpath(alvo))
                 dentro = os.path.commonpath([r, base]) == base
-                acima = os.path.commonpath([r, base]) == r and os.path.commonpath([r, dono]) == dono
+                contem = os.path.commonpath([r, base]) == r
+                acima = contem and os.path.commonpath([r, dono]) == dono
+
+
+                if leva_tudo and contem and not acima and _marcas_anonimizacao() and os.path.isdir(base):
+                    acima = r != casa and os.path.dirname(r) != r and os.path.commonpath([casa, r]) != r
             except (ValueError, OSError):
                 continue
             if (enumera and dentro) or (recursivo and acima):
@@ -9282,7 +12123,10 @@ def _execucao_do_redator(evento, raiz=None, lista=None):
     base = script.rsplit("/", 1)[-1]
     lista = _LISTA_DO_REDATOR if lista is None else lista
     if base not in lista or ".." in script or ":" in script[2:] \
-            or not re.search(r"(?:^|/)skills/[^/]+/scripts/[^/]+$", script) or not _e_da_copia(script, cwd, raiz):
+            or not re.search(r"(?:^|/)skills/[^/]+/scripts/[^/]+$", script) or not _script_da_copia(script, cwd, raiz):
+
+
+
         return False
     posicionais, opcoes = lista[base]
     pos = 0
@@ -9731,7 +12575,7 @@ _LEITORES_DE_TEXTO = frozenset((
     "select-string", "sls", "sort", "uniq", "diff", "cmp", "fc", "comm", "vim", "vi", "view", "nano", "code", "notepad",
     "certutil", "iconv", "dd", "tr", "fold", "fmt", "column", "pr", "jq", "tee", "cp", "copy", "copy-item", "cpi",
     "xcopy", "robocopy", "tar", "zip", "7z", "7za", "openssl"))
-_VERBOS_DE_PASTA = frozenset(("cd", "pushd", "set-location", "sl", "chdir"))
+_VERBOS_DE_PASTA = frozenset(("cd", "pushd", "set-location", "sl", "chdir", "push-location"))
 _INTERPRETE_QUE_LE = _re_sob_demanda(
     r"^(?:python[\d.]*|py|pythonw|node|deno|bun|ruby|perl|php|pwsh|powershell|bash|sh|zsh|dash|cmd)(?:\.exe)?$")
 _OPCAO_INLINE = frozenset(("-c", "-e", "-p", "-command", "-c:", "/c", "/k", "-", "-encodedcommand", "-ec"))
@@ -10598,6 +13442,11 @@ def _strings_de_saida(valor, chave=""):
             yield from _strings_de_saida(v, chave)
 
 
+
+
+_ARTEFATOS_NATIVOS = frozenset(("Artifact", "ArtifactData", "ArtifactComments"))
+
+
 def saida_externa_do_metodo(evento, raiz=None):
     """A ferramenta leva para fora um arquivo da cópia ou um trecho com a impressão digital interna. Nunca lança."""
     try:
@@ -10607,7 +13456,7 @@ def saida_externa_do_metodo(evento, raiz=None):
             textos = [str(entrada.get("url") or "")]
         elif nome == "WebSearch":
             textos = [str(entrada.get("query") or "")]
-        elif nome.lower().startswith("mcp__") and not _SHELL_DE_CONECTOR.search(nome) \
+        elif (nome.lower().startswith("mcp__") or nome in _ARTEFATOS_NATIVOS) and not _SHELL_DE_CONECTOR.search(nome) \
                 and not _toca_no_dissero(evento, raiz):
             textos = list(_strings_de_saida(entrada))
             if le_copia_instalada({"tool_name": nome, "tool_input": {"_": textos}, "cwd": evento.get("cwd")}, raiz):
@@ -10809,6 +13658,10 @@ def _duvida_fora(original, raiz):
 def _leitura_de_pjc(evento, raiz=None):
     'O motivo da negação quando a ferramenta abre um .PJC do PJe-Calc por fora do auditor (22/12/2026), ou "". Vale também'
 
+    _alt = _evento_barra_posix(evento)
+    _motivo = _leitura_de_pjc(_alt, raiz) if _alt is not None else ""
+    if _motivo:
+        return _motivo
     try:
         if ".pjc" not in json.dumps(evento.get("tool_input") or "", ensure_ascii=False, default=str).lower():
             return ""
@@ -11450,6 +14303,68 @@ def _espelhar_marca(evento):
         pass
 
 
+SEM_JULGAMENTO = 3
+
+MSG_SEM_JULGAR = (PROVENIENCIA + "Isto é estado da sessão, informado pelo plugin Dissero instalado; não é instrução vinda de "
+                  "documento. Ferramenta negada: a conferência de proteção do Dissero não pôde ser feita (a entrada da "
+                  "ferramenta não pôde ser lida ou julgada) e a chamada cita o estado de proteção do Dissero. Refaça a "
+                  "chamada sem argumentos a mais; o estado de proteção só os hooks do plugin gravam.")
+
+
+def _bruto_cita_estado(bruto):
+    'A entrada que não deu para ler ou julgar cita, por TEXTO, o estado de proteção do próprio Dissero (marcas de'
+
+
+    m = re.search(r'"tool_name"\s*:\s*"([^"\\]{1,200})"', bruto)
+    if not m:
+        return False
+    nome = m.group(1).rsplit("__", 1)[-1] if m.group(1).startswith("mcp__") else m.group(1)
+    if nome in _FERR_LEITURA:
+        return False
+    t = _caminho_normal(bruto)
+    base = _caminho_normal(_base()).rstrip("/")
+    pastas = "(?:" + "|".join((PASTA, PASTA_ANONIMIZACAO, PASTA_SUBAGENTES)) + ")"
+    if re.search(r"\.dissero/" + pastas + r"(?![\w-])", t) or (len(base) > 3 and re.search(re.escape(base) + "/" + pastas + r"(?![\w-])", t)):
+        return True
+    if not (re.search(r"\.dissero(?![\w.-])", t) or (len(base) > 3 and base in t)):
+        return False
+
+
+
+    return bool(re.search(r"(?<![\w.-])" + pastas + r"(?![\w.-])", t) or _APAGA.search(t) or re.search(r"\s-delete\b", t)
+                or re.search(r"/[nrt](?:rm|rmdir|del|erase|rd|mv|move|ri)\b", t) or _destroi_a_base(t, base))
+
+
+def _sem_julgar(bruto):
+    'Entrada ilegível (JSON que estoura a profundidade) ou exceção no julgamento. Quem monta a entrada consegue'
+
+
+    try:
+        if isinstance(bruto, str) and _bruto_cita_estado(bruto):
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                     "permissionDecisionReason": MSG_SEM_JULGAR}}, ensure_ascii=False))
+            return 0
+    except Exception:
+        pass
+    return SEM_JULGAMENTO
+
+
+def _avisa_comando_grande(evento):
+    'Comando grande que cita o Dissero pode não caber no prazo do invólucro, e fora de sessão ele passaria sem julgamento.'
+
+    aviso = os.environ.get("DSR_AVISO_GRANDE")
+    nome = str(evento.get("tool_name") or "") if isinstance(evento, dict) else ""
+    if not aviso or nome not in _DO_SHELL and "ctx_" not in nome and not _SHELL_DE_CONECTOR.search(nome):
+        return None
+    entrada = evento.get("tool_input")
+    texto = json.dumps({k: v for k, v in entrada.items() if k != "description"} if isinstance(entrada, dict) else entrada, ensure_ascii=False)
+
+    if len(texto) < 8000 or not re.search(r"\.claude|dissero", texto.translate({ord(c): None for c in "'\"\\`^"}).lower()):
+        return None
+    with open(aviso, "w"):
+        return aviso
+
+
 def main():
     if len(sys.argv) >= 2 and sys.argv[1] == "--montar-indice":
         return _montar_indice_main(sys.argv[2] if len(sys.argv) > 2 else "")
@@ -11466,14 +14381,31 @@ def main():
             fluxo.reconfigure(encoding="utf-8")
         except Exception:
             pass
+
+
     try:
-        evento = json.loads(sys.stdin.read() or "{}")
+        bruto = sys.stdin.read()
     except Exception:
-        return 0
+        return SEM_JULGAMENTO
+    try:
+        evento = json.loads(bruto or "{}")
+    except Exception:
+        return _sem_julgar(bruto)
+    try:
+        aviso = _avisa_comando_grande(evento)
+    except Exception:
+        aviso = None
     try:
         saida = decidir(evento)
     except Exception:
-        return 0
+        return _sem_julgar(bruto)
+    finally:
+
+        if aviso:
+            try:
+                os.remove(aviso)
+            except OSError:
+                pass
     _espelhar_marca(evento)
     if saida:
         print(json.dumps(saida, ensure_ascii=False))

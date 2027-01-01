@@ -37,6 +37,7 @@
 
 
 
+
 import argparse
 import hashlib
 import json
@@ -156,6 +157,46 @@ def _caminho(raiz=None, session_id=None):
         except Exception:
             pass
     return os.path.join(os.getcwd(), NOME)
+
+
+def _avulsa(chave):
+    return os.path.join(pasta_marcas(), "avulsas", chave + ".json")
+
+
+def _onde(a, chave):
+    'Onde se grava a resposta de um documento. Fora de caso registrado, o «não» não vai para a pasta da sessão (31/12/2026): ali ele'
+
+
+    path = _caminho(a.raiz, a.session_id)
+    if a.resposta == "sim" or (a.raiz or "").strip() or caso_raiz is None:
+        return path
+    if caso_raiz.resolver(None, a.session_id)[1] != "cwd":
+        return path
+    pasta = os.path.dirname(os.path.abspath(path))
+    if any(os.path.exists(os.path.join(pasta, m)) for m in ("CASO_ID.json", "PECA_STATE.json", "SQUAD_STATE.json",
+                                                            "ANONIMIZACAO_CASO.json", "banca_estado.json")):
+        return path
+    try:
+        if chave in _ler(path)["documentos"]:
+            return path
+    except ValueError:
+        pass
+    return _avulsa(chave)
+
+
+def _registrada(a, chave):
+    'A resposta já dada para o documento: a da pasta ou do caso; na falta dela, a avulsa, que vale também depois de a pasta virar'
+
+    if os.path.isfile(_avulsa(chave)) and not marcado(a.documento):
+        try:
+            r = _ler(_caminho(a.raiz, a.session_id))["documentos"].get(chave)
+        except (OSError, ValueError):
+            r = None
+        if not isinstance(r, dict):
+            r = _ler(_avulsa(chave))["documentos"].get(chave)
+    else:
+        r = _ler(_caminho(a.raiz, a.session_id))["documentos"].get(chave)
+    return r if isinstance(r, dict) else {}
 
 
 def impressao(documento):
@@ -616,7 +657,7 @@ def main(argv=None):
         resposta = None
         if a.documento and os.path.isfile(a.documento):
             try:
-                resposta = (_ler(_caminho(a.raiz, a.session_id))["documentos"].get(impressao(a.documento)) or {}).get("resposta")
+                resposta = _registrada(a, impressao(a.documento)).get("resposta")
             except (OSError, ValueError):
                 resposta = None
         herdada = None
@@ -641,12 +682,10 @@ def main(argv=None):
         return _saida({"ok": False, "codigo": "DOCUMENTO_AUSENTE"}, 2)
     try:
         chave = impressao(a.documento)
-        path = _caminho(a.raiz, a.session_id)
-        reg = _ler(path)
+        r = _registrada(a, chave) if a.acao == "consultar" else {}
     except (OSError, ValueError) as e:
         return _saida({"ok": False, "codigo": "LEITURA_FALHOU", "erro": type(e).__name__}, 1)
     if a.acao == "consultar":
-        r = reg["documentos"].get(chave) or {}
         return _saida({"ok": True, "documento": chave, "resposta": r.get("resposta") or "pendente"})
 
 
@@ -689,7 +728,13 @@ def main(argv=None):
     if not a.resposta or not a.session_id:
         return _saida({"ok": False, "codigo": "USO_INVALIDO",
                        "orientacao": "registrar exige a resposta do advogado (sim ou nao) e o id da sessão"}, 2)
-    anterior = reg["documentos"].get(chave) or {}
+    try:
+        path = _onde(a, chave)
+        reg = _ler(path)
+    except (OSError, ValueError) as e:
+        return _saida({"ok": False, "codigo": "LEITURA_FALHOU", "erro": type(e).__name__}, 1)
+    anterior = reg["documentos"].get(chave)
+    anterior = anterior if isinstance(anterior, dict) else {}
     conferencia = None
     if a.resposta == "nao" and origem == "checkpoint":
 
@@ -735,6 +780,11 @@ def main(argv=None):
             fh.write("\n")
     except OSError as e:
         return _saida({"ok": False, "codigo": "GRAVACAO_FALHOU", "erro": type(e).__name__}, 1)
+    if a.resposta == "sim":
+        try:
+            os.remove(_avulsa(chave))
+        except OSError:
+            pass
     out = {"ok": True, "documento": chave, "resposta": a.resposta, "origem": origem}
     if origem != "herdada":
         _contar_uso("aceito" if a.resposta == "sim" else "recusado", superficie_do(a.documento),

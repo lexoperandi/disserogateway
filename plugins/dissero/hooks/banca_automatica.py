@@ -28,6 +28,7 @@ import io
 import json
 import os
 import re
+import stat
 import sys
 import time
 
@@ -80,21 +81,73 @@ def _slug(sid):
     return re.sub(r"[^A-Za-z0-9._-]", "_", str(sid or "").strip())[:120]
 
 
+
+_TETO_JSON = 1024 * 1024
+
+
+def _pasta_da_base():
+    """A pasta da banca na base do plugin: nunca ligação e, no POSIX, só do dono (0700), mesmo se já existia frouxa."""
+    d = os.path.join(_base(), "banca")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+
+    if os.path.islink(d) or getattr(os.path, "isjunction", lambda _d: False)(d):
+        raise OSError("pasta da banca na base do plugin é ligação simbólica ou junção: %s" % d)
+    if os.name != "nt":
+        st = os.lstat(d)
+        if st.st_uid != os.geteuid():
+            raise OSError("pasta da banca na base do plugin é de outro usuário: %s" % d)
+        if stat.S_IMODE(st.st_mode) & 0o077:
+            os.chmod(d, 0o700)
+    return d
+
+
+def _gravar_atomico(alvo, texto):
+    'Grava por temporário de nome novo, criado em exclusivo e sem seguir ligação, e troca de uma vez. A troca'
+
+    tmp = "%s.%d.%d.tmp" % (alvo, os.getpid(), time.time_ns())
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0),
+                 0o600)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(texto.encode("utf-8"))
+        os.replace(tmp, alvo)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
 def _lembrar(sid, **campos):
     """Junta os campos à memória da sessão (pasta da banca, salas visitadas, aviso já dado)."""
-    d = os.path.join(_base(), "banca")
-    os.makedirs(d, exist_ok=True)
-    alvo = os.path.join(d, _slug(sid) + ".json")
-    tmp = "%s.%d.tmp" % (alvo, os.getpid())
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(dict(_lembrado(sid), **campos), fh, ensure_ascii=False)
-    os.replace(tmp, alvo)
+    alvo = os.path.join(_pasta_da_base(), _slug(sid) + ".json")
+    _gravar_atomico(alvo, json.dumps(dict(_lembrado(sid), **campos), ensure_ascii=False))
 
 
 def _ler(caminho):
+    'O objeto JSON do arquivo, ou {}. Só arquivo regular, sem seguir ligação simbólica e até o teto de tamanho: a'
+
     try:
-        with open(caminho, encoding="utf-8-sig") as fh:
-            d = json.load(fh)
+        if not stat.S_ISREG(os.lstat(caminho).st_mode):
+            return {}
+        fd = os.open(caminho, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+                     | getattr(os, "O_BINARY", 0))
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_size > _TETO_JSON:
+                return {}
+            partes, falta = [], _TETO_JSON + 1
+            while falta > 0:
+                pedaco = os.read(fd, falta)
+                if not pedaco:
+                    break
+                partes.append(pedaco)
+                falta -= len(pedaco)
+        finally:
+            os.close(fd)
+        bruto = b"".join(partes)
+        if len(bruto) > _TETO_JSON:
+            return {}
+        d = json.loads(bruto.decode("utf-8-sig"))
         return d if isinstance(d, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -108,11 +161,15 @@ def _lembrado(sid):
 def _trava(pasta):
     'Uma etapa por vez na PASTA: ler, mudar e gravar o estado não se cruza com outra etapa nem com outra sessão do'
 
-    d = os.path.join(_base(), "banca")
     chave = hashlib.sha256(os.path.normcase(os.path.realpath(pasta)).encode("utf-8")).hexdigest()[:16]
-    alvo, fd, inicio = os.path.join(d, chave + ".trava"), None, time.time()
-    os.makedirs(d, exist_ok=True)
-    while fd is None:
+    fd, inicio = None, time.time()
+    try:
+
+
+        alvo = os.path.join(_pasta_da_base(), chave + ".trava")
+    except OSError:
+        alvo = None
+    while fd is None and alvo is not None:
         try:
             fd = os.open(alvo, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
         except (FileExistsError, PermissionError) as ex:
@@ -520,12 +577,8 @@ def _da_pasta(pasta):
 
 
 def _anotar_pasta(pasta, **campos):
-    alvo = _da_pasta(pasta)
-    os.makedirs(os.path.dirname(alvo), exist_ok=True)
-    tmp = "%s.%d.tmp" % (alvo, os.getpid())
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(dict(_ler(_da_pasta(pasta)), **campos), fh, ensure_ascii=False)
-    os.replace(tmp, alvo)
+    alvo = os.path.join(_pasta_da_base(), os.path.basename(_da_pasta(pasta)))
+    _gravar_atomico(alvo, json.dumps(dict(_ler(alvo), **campos), ensure_ascii=False))
 
 
 def _visitadas(pasta):
@@ -559,9 +612,9 @@ def _largar(sid, antiga, pasta):
             and ORDEM.index(e["fase"]) <= ORDEM.index("leitura") and (dentro or e["sala"] == "intake")):
         return
     if dentro and not _estado(pasta):
-        with open(os.path.join(antiga, "banca_estado.json"), "rb") as de, \
-                open(os.path.join(pasta, "banca_estado.json"), "wb") as para:
-            para.write(de.read())
+
+
+        _gravar_atomico(os.path.join(pasta, "banca_estado.json"), json.dumps(e, ensure_ascii=False, sort_keys=True))
         _anotar_pasta(pasta, visitadas=_visitadas(antiga), escolha=ficha.get("escolha"))
     _apagar_banca(antiga)
     with contextlib.suppress(OSError):

@@ -533,8 +533,10 @@ def ancora(achado):
     return "nenhuma", sha256_texto(achado.get("syllabus_literal")), None
 
 
-def conteudo_da_tela(achado):
+def conteudo_da_tela(achado, versao=1):
     '(tipo_ancora, conteudo, sha256, alvo) do julgado como a tela de conferência o mostra.'
+
+
 
 
 
@@ -550,9 +552,12 @@ def conteudo_da_tela(achado):
         documento = sha_ancora
         alvo = {**alvo, "sha256": documento}
         rotulo = rc.rotulo_do_documento(rotulo, os.path.basename(alvo["caminho"]))
-    corpo, sha = rc.conteudo(rotulo, achado.get("citation"), achado.get("syllabus_literal"),
-                             alvo if tipo_ancora == "endereco" else "", documento,
-                             rc.sha256_inteiro_teor(achado))
+    endereco, inteiro = alvo if tipo_ancora == "endereco" else "", rc.sha256_inteiro_teor(achado)
+    if versao == rc.VERSAO_CONTEUDO:
+        corpo, sha = rc.conteudo_v2(rotulo, achado, endereco, documento, inteiro)
+    else:
+        corpo, sha = rc.conteudo(rotulo, achado.get("citation"), achado.get("syllabus_literal"),
+                                 endereco, documento, inteiro)
     return tipo_ancora, corpo, sha, alvo
 
 
@@ -602,11 +607,17 @@ PENDENCIA_ITEM = {
         "Falta: nada neste caso; o julgado não é desta pesquisa. Quem resolve: ninguém. Como: o "
         "recibo provavelmente é de outra pesquisa; confira se o arquivo certo foi registrado."),
     "ITEM_ALTERADO": (
-        "o julgado mudou depois de conferido na tela (texto, citação, endereço ou documento); a "
+        "o julgado mudou depois de conferido na tela (texto, citação, força do precedente, natureza, situação, endereço ou documento); a "
         "conferência foi sobre outro conteúdo",
         "Falta: conferir de novo este julgado, que mudou depois da conferência. Quem resolve: "
         "qualquer pessoa da banca. Como: uma nova conferência no Minha banca, que já mostra o "
         "conteúdo atual."),
+    "TELA_ANTERIOR": (
+        "a conferência foi preparada por uma cópia anterior do Dissero, que não cobre a força do "
+        "precedente nem a citação inteira",
+        "Falta: conferir de novo este julgado, porque a conferência foi preparada por uma cópia "
+        "anterior do Dissero. Quem resolve: qualquer pessoa da banca. Como: uma nova conferência no "
+        "Minha banca, preparada com o Dissero atualizado."),
     "SEM_ENDERECO_NEM_DOCUMENTO": (
         "não há endereço oficial nem o inteiro teor dos autos conferido para ancorar a "
         "confirmação",
@@ -684,7 +695,7 @@ FALTA_AO_ADVOGADO = {
     "citation.rapporteur": "o relator",
     "syllabus_literal": "o texto que vai para a peça",
 }
-FORA_DO_CONTEUDO = ("citation.status", "citation.identifier", "situacao_tema")
+FORA_DO_CONTEUDO = rc.CADASTRO_COMPLETAVEL
 COMPLETAR_CADASTRO = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                   "completar_cadastro.py")
 _OPCAO_DO_CAMPO = {"citation.status": "--status", "citation.identifier": "--identificador",
@@ -865,8 +876,14 @@ def _modo_recibo(dados, args):
                 and item["resultado"] == "confere"):
             pendente(ident, "TIPO_DIVERGENTE")
             continue
-        tipo_ancora, conteudo, sha, alvo = conteudo_da_tela(achado)
-        if sha != texto(item["sha256"]):
+        tipo_ancora, conteudo, _, alvo = conteudo_da_tela(achado)
+        if item["resultado"] == "confere" and rc.conferido_na_tela_anterior(item):
+            pendente(ident, "TELA_ANTERIOR")
+            continue
+
+        alcanca = rc.casar if item["resultado"] == "confere" else rc.alcanca_para_tirar
+        if not alcanca(item, achado, conteudo["rotulo"], conteudo["endereco"],
+                       conteudo["documento"]):
             pendente(ident, "ITEM_ALTERADO")
             continue
 
@@ -1062,6 +1079,13 @@ def _modo_recibo(dados, args):
                         + (f"; {len(ratificados)} deles conferido(s) pela máquina e ratificado(s)"
                            if ratificados else "")
                         + (f"; {len(reabertos)} voltaram a pendente" if reabertos else ""))}
+
+    sem_cobertura = [{"id": i, "referencia": texto(por_id[i].get("reference"))}
+                     for i in confirmados + ratificados + ja_registrados
+                     if i in por_id and rc.aviso_de_cobertura(por_id[i])]
+    if sem_cobertura:
+        saida["aviso_de_cobertura"] = {"julgados": list({s["id"]: s for s in sem_cobertura}.values()),
+                                       "mensagem_ao_advogado": rc.AVISO_DE_COBERTURA}
     if deixados:
         saida["deixados_pendentes"] = deixados
     if ja_registrados:

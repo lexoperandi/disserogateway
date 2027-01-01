@@ -323,12 +323,22 @@ def estado_da_exigencia(hoje: dt.date | None = None, regime: Any = None, *,
 
 
 
+
+
+_TETO_PARTE_DOCX = 32 * 1024 * 1024
+
+
 def texto_da_peca(caminho: str) -> str:
     """O texto da peça: o corpo do .docx, parágrafo por linha, ou o arquivo de texto como está."""
     try:
         if caminho.lower().endswith(".docx"):
-            with zipfile.ZipFile(caminho) as z:
-                xml = z.read("word/document.xml").decode("utf-8")
+            with zipfile.ZipFile(caminho) as z, z.open("word/document.xml") as parte:
+                bruto = parte.read(_TETO_PARTE_DOCX + 1)
+            if len(bruto) > _TETO_PARTE_DOCX:
+                raise Resumo343AError(
+                    "peca_ilegivel", "a peça não pôde ser lida (o corpo do .docx passa do teto de "
+                    + str(_TETO_PARTE_DOCX // (1024 * 1024)) + " MiB descomprimidos)")
+            xml = bruto.decode("utf-8")
             paragrafos = re.findall(r"<w:p[ >].*?</w:p>", xml, flags=re.S)
             linhas = ["".join(re.findall(r"<w:t(?: [^>]*)?>(.*?)</w:t>", p, flags=re.S))
                       for p in paragrafos]

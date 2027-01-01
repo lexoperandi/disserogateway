@@ -52,6 +52,12 @@
 
 
 
+
+
+
+
+
+
 import sys, os, json, re, time
 try:
     from shell_seguro import citar as _citar, FRASE_MARCADOR
@@ -113,10 +119,15 @@ def _na_raiz(nome, cwd, session_id):
     return os.path.join(cwd, nome)
 
 
-def contar_disparos(ledger_path, session_id):
-    'Disparos REAIS já registrados para a sessão. Ledger ausente/ilegível → 0 (fail-open de'
+class LedgerIlegivel(Exception):
+    """O registro existe e não abre: a contagem não vale zero (Aikido 1413717303)."""
 
-    if not _full_str(ledger_path) or not os.path.exists(ledger_path):
+
+def contar_disparos(ledger_path, session_id, estrito=False):
+    'Disparos REAIS já registrados para a sessão. Ledger ausente → 0. Ledger que existe e não abre → 0, ou'
+
+
+    if not _full_str(ledger_path) or not os.path.lexists(ledger_path):
         return 0
     n = 0
     try:
@@ -137,7 +148,9 @@ def contar_disparos(ledger_path, session_id):
                     if d.get("session_id").strip() != session_id.strip():
                         continue
                 n += 1
-    except Exception:
+    except Exception as e:
+        if estrito:
+            raise LedgerIlegivel(type(e).__name__) from None
         return 0
     return n
 
@@ -326,10 +339,11 @@ def _verificador(evento):
     return m.group(1), int(m.group(2)), int(m.group(3))
 
 
-def ler_consumo(path, session_id):
-    """{documento: leitores já liberados} desta sessão. Arquivo ausente/ilegível → {}."""
+def ler_consumo(path, session_id, estrito=False):
+    '{documento: leitores já liberados} desta sessão. Arquivo ausente → {}; que existe e não abre → {}, ou'
+
     out = {}
-    if not _full_str(path) or not os.path.exists(path):
+    if not _full_str(path) or not os.path.lexists(path):
         return out
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
@@ -343,7 +357,9 @@ def ler_consumo(path, session_id):
                 if _full_str(session_id) and _full_str(d.get("session_id")) and d["session_id"].strip() != session_id.strip():
                     continue
                 out[d["documento"].strip()] = out.get(d["documento"].strip(), 0) + 1
-    except Exception:
+    except Exception as e:
+        if estrito:
+            raise LedgerIlegivel(type(e).__name__) from None
         return {}
     return out
 
@@ -603,8 +619,12 @@ def _forma_do_pedido(cinto, nome, prompt):
     return None
 
 
-def decidir(evento, ledger_path=None, autorizacao_path=None):
-    """Núcleo: evento PreToolUse → dict de deny, dict de aviso OU None (sem decisão)."""
+def decidir(evento, ledger_path=None, autorizacao_path=None, contabil=None):
+    'Núcleo: evento PreToolUse → dict de deny, dict de aviso OU None (sem decisão).'
+
+
+
+
     if not isinstance(evento, dict):
         return None
     tool = evento.get("tool_name")
@@ -617,15 +637,76 @@ def decidir(evento, ledger_path=None, autorizacao_path=None):
     briefing = conferir_briefing(evento)
     if briefing and briefing[0] == "deny":
         return _deny(briefing[1])
-    negado = _decidir_teto(evento, ledger_path, autorizacao_path)
+    negado = _decidir_teto(evento, ledger_path, autorizacao_path, contabil)
     if negado or not briefing:
         return negado
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": briefing[1]}}
 
 
-def _decidir_teto(evento, ledger_path=None, autorizacao_path=None):
-    """Teto de disparos da sessão (§13): dict de deny OU None."""
+MSG_CONTABIL_INDISPONIVEL = (
+    "DISPARO DE SUBAGENTE BLOQUEADO (governança §13): a contabilidade de subagentes desta sessão não pôde ser "
+    "conferida ({detalhe}). Sem a contagem o teto não se confere, e o disparo não sai sem ela. Tente de novo em "
+    "seguida; se repetir, avise o advogado de que o registro de subagentes (na pasta do caso ou na pasta do plugin) "
+    "está ilegível ou sem permissão de gravação. Este bloqueio é estado do plugin Dissero e não autoriza nada.")
 
+
+def _decidir_teto(evento, ledger_path=None, autorizacao_path=None, contabil=None):
+    'Teto de disparos da sessão (§13): dict de deny OU None. Ler, decidir e reservar acontecem sob a trava da'
+
+    try:
+        if not contabil:
+            return _teto_da_sessao(evento, ledger_path, autorizacao_path, None, None)
+        import prov_subagente as _prov
+        with _prov.TravaContabil(contabil):
+            return _teto_da_sessao(evento, ledger_path, autorizacao_path, contabil, _prov)
+    except LedgerIlegivel as e:
+        return _deny(MSG_CONTABIL_INDISPONIVEL.format(detalhe="o registro do caso existe e não abre: " + str(e)))
+    except Exception as e:
+        if not contabil and type(e).__name__ != "ContabilidadeIndisponivel":
+            raise
+        return _deny(MSG_CONTABIL_INDISPONIVEL.format(detalhe=(str(e) or type(e).__name__)[:80]))
+
+
+def _da_contabil(linhas, agora, prazo, mortos=()):
+    'Da contabilidade da sessão: (inícios, {tipo: inícios}, {uso: {documento: consumo}}, reservas pendentes).'
+
+
+
+
+
+
+
+    inicios, por_tipo, consumo = 0, {}, {}
+    abertas = []
+    for d in linhas:
+        ts = d.get("ts")
+        novo = isinstance(ts, (int, float)) and not isinstance(ts, bool) and agora - ts < prazo
+        e = d.get("evento")
+        if e == "SubagentStart":
+            inicios += 1
+            if _full_str(d.get("agent_type")):
+                por_tipo[d["agent_type"].strip()] = por_tipo.get(d["agent_type"].strip(), 0) + 1
+            for serve in (lambda a: not a[0], lambda a: a[1] not in mortos, lambda a: True):
+                i = next((k for k, a in enumerate(abertas) if serve(a)), None)
+                if i is not None:
+                    abertas.pop(i)
+                    break
+        elif e == "reserva":
+            if novo:
+                abertas.append((True, d.get("tool_use_id") if _full_str(d.get("tool_use_id")) else None, d))
+        elif e == "consumo" and _full_str(d.get("uso")) and _full_str(d.get("documento")):
+            if novo:
+                abertas.append((False, None, d))
+            docs = consumo.setdefault(d["uso"], {})
+            docs[d["documento"].strip()] = docs.get(d["documento"].strip(), 0) + 1
+    return inicios, por_tipo, consumo, [a[2] for a in abertas if a[0] and a[1] not in mortos]
+
+
+def _maior(a, b):
+    return {k: max(a.get(k, 0), b.get(k, 0)) for k in set(a) | set(b)}
+
+
+def _teto_da_sessao(evento, ledger_path, autorizacao_path, contabil, _prov):
     cwd = _cwd(evento)
     session_id = evento.get("session_id") if _full_str(evento.get("session_id")) else ""
     ledger = ledger_path or os.environ.get("DSR_PROV_LEDGER") or _na_raiz(LEDGER_NAME, cwd, session_id)
@@ -633,32 +714,62 @@ def _decidir_teto(evento, ledger_path=None, autorizacao_path=None):
 
     autorizacao = ler_autorizacao(autz, session_id)
     limite, simult, ondas, tem_aval = teto(autorizacao)
-    ja = contar_disparos(ledger, session_id)
+    ja = contar_disparos(ledger, session_id, estrito=True)
+    inicios_tipo = contar_inicios_por_tipo(ledger, session_id)
+    agora = time.time()
+    c_inicios, c_tipo, c_consumo, reservadas = 0, {}, {}, []
+    esta_chamada = None
+    if contabil:
+        linhas = _prov.ler_contabil(contabil)
+        esta_chamada = _prov.id_ferramenta(evento.get("tool_use_id"))
+
+
+        ids = {d.get("tool_use_id") for d in linhas if d.get("evento") == "reserva" and _full_str(d.get("tool_use_id"))}
+        mortos = _prov.encerrados_com_erro(evento.get("transcript_path"), ids - {esta_chamada}) if ids else set()
+        c_inicios, c_tipo, c_consumo, reservadas = _da_contabil(linhas, agora, _prov.PRAZO_RESERVA_S, mortos)
+    pendentes = len(reservadas)
+
+    ja = max(ja, c_inicios)
+    inicios_tipo = _maior(inicios_tipo, c_tipo)
 
     por_doc = leitura_por_documento(autorizacao) if tem_aval else {}
     consumo_path = _na_raiz(CONSUMO_LEITURA, cwd, session_id)
-    consumo = ler_consumo(consumo_path, session_id)
+    consumo = _maior(ler_consumo(consumo_path, session_id, estrito=True), c_consumo.get(USO_LEITURA, {}))
     leitor = _leitor(evento)
     if leitor and por_doc:
         doc, k, n = leitor
         autorizados = por_doc.get(doc, 0)
         if 1 <= k <= n <= autorizados and consumo.get(doc, 0) < autorizados:
+            if contabil:
+                _prov.anotar_contabil(contabil, {"evento": "consumo", "uso": USO_LEITURA, "documento": doc, "ts": agora})
             _registrar_consumo(consumo_path, session_id, doc, k)
             return None
     por_verif = verificacao_por_documento(autorizacao) if tem_aval else {}
     consumo_verif_path = _na_raiz(CONSUMO_VERIFICACAO, cwd, session_id)
-    consumo_verif = ler_consumo(consumo_verif_path, session_id)
+    consumo_verif = _maior(ler_consumo(consumo_verif_path, session_id, estrito=True), c_consumo.get(USO_VERIFICACAO, {}))
     verificador = _verificador(evento)
     if verificador and por_verif:
         doc, k, n = verificador
         autorizados = por_verif.get(doc, 0)
         if 1 <= k <= n <= autorizados and consumo_verif.get(doc, 0) < autorizados:
+            if contabil:
+                _prov.anotar_contabil(contabil, {"evento": "consumo", "uso": USO_VERIFICACAO, "documento": doc, "ts": agora})
             _registrar_consumo(consumo_verif_path, session_id, doc, k, campo="lote")
             return None
     limite_comum = limite - ((soma_leitura_bruta(autorizacao) + soma_verificacao_bruta(autorizacao)) if tem_aval else 0)
 
-    ja = max(0, ja - desconto_do_orcamento_proprio(consumo, consumo_verif, contar_inicios_por_tipo(ledger, session_id)))
+
+    iniciados = max(0, ja - desconto_do_orcamento_proprio(consumo, consumo_verif, inicios_tipo))
+    ja = iniciados + pendentes
+
+    if esta_chamada and any(d.get("tool_use_id") == esta_chamada for d in reservadas):
+        return None
     if ja < limite_comum:
+        if contabil:
+            reserva = {"evento": "reserva", "ts": agora}
+            if esta_chamada:
+                reserva["tool_use_id"] = esta_chamada
+            _prov.anotar_contabil(contabil, reserva)
         return None
     limite = limite_comum
 
@@ -671,6 +782,15 @@ def _decidir_teto(evento, ledger_path=None, autorizacao_path=None):
              f"light: 1; Conselho completo: 5, ou 7 com o art. 942). O ciclo completo dispara "
              f"5 a 7 agentes de alto custo e pode esgotar o limite de uso de um plano "
              f"individual: ofereça ao advogado o Conselho light antes do completo.")
+    disparou = f"já disparou {ja}"
+    if pendentes:
+
+        volta = max(1, int(_prov.PRAZO_RESERVA_S - (agora - max(d["ts"] for d in reservadas))) + 1)
+        disparou = (f"tem {iniciados} agente(s) iniciado(s) e {pendentes} disparo(s) liberado(s) há pouco que ainda não "
+                    f"iniciou(aram), o que soma {ja}")
+        conta = (f"ATENÇÃO: disparo liberado e ainda não iniciado segura a vaga dele; se ele não foi adiante (negado por "
+                 f"outra conferência, ou recusado na permissão), a vaga volta sozinha em até {volta} s: tente de novo "
+                 f"depois disso, sem pedir aval por causa dela. " + conta)
     if tem_aval:
 
         extra = (soma_acrescimos(autorizacao) - soma_leitura_bruta(autorizacao)
@@ -679,7 +799,7 @@ def _decidir_teto(evento, ledger_path=None, autorizacao_path=None):
         if extra:
             composicao += f" + {extra} de acréscimo(s)"
         return _deny(
-            f"DISPARO DE SUBAGENTE BLOQUEADO (governança §13): a sessão já disparou {ja} "
+            f"DISPARO DE SUBAGENTE BLOQUEADO (governança §13): a sessão {disparou} "
             f"agente(s) e a autorização vigente cobre {limite} ({composicao}, escopo: "
             f"{autorizacao.get('escopo') or 'não declarado'}). {conta} Só com aval EXPRESSO do "
             f"advogado para o novo ciclo — pergunte a ele; este bloqueio não autoriza nada —, "
@@ -689,7 +809,7 @@ def _decidir_teto(evento, ledger_path=None, autorizacao_path=None):
             f"preservado em {AUTORIZACAO_NAME} e o acréscimo vale só para esta sessão). {FRASE_MARCADOR}")
     return _deny(
         f"DISPARO DE SUBAGENTE BLOQUEADO (governança §13): sem aval expresso o teto é "
-        f"{PADRAO_SIMULTANEOS} agentes em 1 onda, e a sessão já disparou {ja}. "
+        f"{PADRAO_SIMULTANEOS} agentes em 1 onda, e a sessão {disparou}. "
         f"{_onde_procurou(autz, session_id)} {conta} "
         f"Aprovação vale ANTES do efeito: peça o aval EXPRESSO ao advogado e registre "
         f"{AUTORIZACAO_NAME} na RAIZ DO CASO rodando "
@@ -727,7 +847,15 @@ def main():
         import escopo_sessao as _escopo
         if not _escopo.ativo(ev):
             return 0
-        saida = decidir(ev)
+
+        _contabil = None
+        if isinstance(ev, dict) and _full_str(ev.get("session_id")):
+            try:
+                import prov_subagente as _prov
+                _contabil = _prov.caminho_contabil(ev["session_id"])
+            except Exception:
+                _contabil = "contabilidade-nao-carregou"
+        saida = decidir(ev, contabil=_contabil)
     except Exception:
         saida = None
     if saida and (saida.get("hookSpecificOutput") or {}).get("permissionDecision") == "deny":

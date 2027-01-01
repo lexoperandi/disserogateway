@@ -31,6 +31,9 @@
 
 
 
+
+
+
 import argparse
 import datetime
 import json
@@ -119,19 +122,34 @@ def ler_registro(raiz):
     return dados if isinstance(dados, dict) and dados.get("escritorio") else None
 
 
-def _caso_id(raiz):
+MSG_NAO_CONFERIDO = (
+    "ESCRITÓRIO DO CASO NÃO CONFERIDO — a pasta do caso tem um escritório registrado, mas o registro "
+    "não se liga ao código deste caso ({porque}), e ele pode ter vindo de outro caso. Nada foi "
+    "gerado. Pergunte ao advogado com escritorio_do_caso.py pergunta e registre de novo com "
+    "escritorio_do_caso.py registrar <id> (para outro escritório: escritorio_do_caso.py trocar <id> "
+    "--confirmado --escopo <palavras dele>). ")
+
+
+def _vinculo(reg, raiz):
+    '`("vale" | "outro_caso" | "nao_conferido", porquê)`. O registro só é DESTE caso com o código'
+
+
+
+
+    gravado = reg.get("caso_id")
+    if not (isinstance(gravado, str) and gravado.strip()):
+        return "nao_conferido", "o registro não traz o código do caso"
     try:
-        return caso_raiz.ler_caso_id(raiz)
-    except Exception:
-        return None
+        atual = caso_raiz.ler_caso_id(raiz)
+    except Exception as e:
+        return "nao_conferido", f"o código do caso não pôde ser lido: {e}"
+    if not atual:
+        return "nao_conferido", "a pasta não tem o código do caso"
+    return ("vale", "") if gravado == atual else ("outro_caso", "")
 
 
 def _registro_vale(reg, raiz):
-    'O registro é DESTE caso: pasta copiada de outro caso leva o arquivo junto, e o código do'
-
-    gravado = reg.get("caso_id")
-    atual = _caso_id(raiz)
-    return not (gravado and atual and gravado != atual)
+    return _vinculo(reg, raiz)[0] == "vale"
 
 
 def resolver(perfil, cwd=None, explicito=None, session_id=None, modulo=None):
@@ -145,7 +163,10 @@ def resolver(perfil, cwd=None, explicito=None, session_id=None, modulo=None):
         return ID_PRINCIPAL
     raiz = raiz_do_caso(cwd, session_id)
     reg = ler_registro(raiz)
-    if reg and _registro_vale(reg, raiz):
+    estado, porque = _vinculo(reg, raiz) if reg else ("", "")
+    if estado == "nao_conferido":
+        raise pa.PerfilError(MSG_NAO_CONFERIDO.format(porque=porque) + FRASE_MARCADOR)
+    if estado == "vale":
         eid = reg.get("escritorio")
         if eid not in _ids(pa, perfil):
             raise pa.PerfilError(
@@ -240,11 +261,25 @@ def _gravar(raiz, dados):
     os.replace(tmp, destino)
 
 
-def _registro(pa, perfil, raiz, eid):
+def _codigo_do_caso(pa, raiz):
+    'O código do caso, criado se faltar. Sem ele o registro não se liga ao caso, e por isso não'
+
     try:
         cid = caso_raiz.garantir_caso_id(raiz)
-    except Exception:
-        cid = None
+    except Exception as e:
+        cid, erro = None, str(e)
+    else:
+        erro = "o código não foi criado"
+    if not cid:
+        raise pa.PerfilError(
+            f"CÓDIGO DO CASO NÃO DISPONÍVEL — o escritório do caso não foi gravado, porque o "
+            f"registro não se ligaria a este caso ({erro}). Confira o CASO_ID.json da pasta do caso "
+            f"(se estiver danificado, apague-o para ser criado de novo) e a permissão de escrita nela.")
+    return cid
+
+
+def _registro(pa, perfil, raiz, eid):
+    cid = _codigo_do_caso(pa, raiz)
     return {"caso_id": cid, "escritorio": eid, "nome_curto": _nome_curto(pa, perfil, eid),
             "em": datetime.datetime.now().isoformat(timespec="seconds")}
 
@@ -319,8 +354,12 @@ def main(argv=None):
             "CASO NÃO REGISTRADO — nada foi gravado. Registre o caso com caso_raiz.py registrar, "
             f"ou, para peça sem caso registrado, passe --escritorio {args.id} ao gerador.")
     atual = ler_registro(raiz)
-    if atual and not _registro_vale(atual, raiz):
+    estado = _vinculo(atual, raiz)[0] if atual else ""
+    if estado == "outro_caso":
         atual = None
+
+
+    religar = estado == "nao_conferido"
 
     anterior = (atual or {}).get("banca")
     muda_banca = bool(anterior and args.banca and anterior != args.banca)
@@ -332,8 +371,13 @@ def main(argv=None):
                 f"ESCRITÓRIO JÁ ESCOLHIDO — este caso é do escritório «{atual.get('nome_curto') or atual.get('escritorio')}». "
                 f"Para trocar, com o sim do advogado: escritorio_do_caso.py trocar {args.id} "
                 f"--confirmado --escopo <palavras dele>. {FRASE_MARCADOR}")
-        if not atual or (args.banca and not anterior):
-            novo = atual or _registro(pa, perfil, raiz, args.id)
+        if not atual or religar or (args.banca and not anterior):
+            try:
+                novo = atual or _registro(pa, perfil, raiz, args.id)
+                if religar:
+                    novo = dict(novo, caso_id=_codigo_do_caso(pa, raiz))
+            except pa.PerfilError as e:
+                return _recusa(str(e))
             if args.banca:
                 novo["banca"] = args.banca
             _gravar(raiz, novo)
@@ -353,7 +397,10 @@ def main(argv=None):
     if atual.get("escritorio") == args.id and not muda_banca:
         print(f"o caso já é do escritório {de}: não há o que trocar. Nada foi gravado.")
         return 0
-    novo = _registro(pa, perfil, raiz, args.id)
+    try:
+        novo = _registro(pa, perfil, raiz, args.id)
+    except pa.PerfilError as e:
+        return _recusa(str(e))
     if args.banca or anterior:
         novo["banca"] = args.banca or anterior
     trocas = atual.get("trocas") if isinstance(atual.get("trocas"), list) else []

@@ -12,6 +12,17 @@
 # Como o settings o chama (cofre_maquina.COMANDO_WINDOWS), e como roda numa maquina virgem:
 #   powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%USERPROFILE%\.dissero\cabecalho.ps1"
 $ErrorActionPreference = 'Stop'
+# O DESTINO. O Claude Code diz a este comando para onde vai o cabecalho: CLAUDE_CODE_MARKETPLACE_URL
+# na consulta a loja e CLAUDE_CODE_PLUGIN_ARCHIVE_URL no download de um plugin. O token desta
+# maquina so sai para o servidor do canal, por HTTPS, sem usuario no endereco e na porta padrao:
+# outra loja que aponte para este comando (no settings do usuario, no de um projeto ou num
+# marketplace.json de terceiro) nao o recebe. Variavel ausente ou vazia (chamada direta) nao barra.
+# A mesma regra do cabecalho.sh.
+foreach ($destino in @($env:CLAUDE_CODE_MARKETPLACE_URL, $env:CLAUDE_CODE_PLUGIN_ARCHIVE_URL)) {
+    if ([string]::IsNullOrEmpty($destino)) { continue }
+    if (-not [regex]::IsMatch($destino, '\Ahttps://dissero\.bfldevlabs\.studio(?::443)?(?:[/?#][^\\\s\x00-\x1f\x7f]*)?\z',
+            [System.Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant')) { exit 1 }
+}
 $alvo = if ($env:DSR_COFRE_ALVO) { $env:DSR_COFRE_ALVO } else { 'dissero-canal' }
 Add-Type -TypeDefinition @'
 using System;

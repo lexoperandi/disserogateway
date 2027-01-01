@@ -212,6 +212,18 @@ def _status_efetivo_dos_achados(achados):
     return saida, rebaixados
 
 
+def _avisos_de_cobertura(achados):
+    'Julgado liberado por recibo de antes da versão 2 do conteúdo (28/12/2026): vale pelo que'
+
+    try:
+        import recibo_conferencia as _rc
+    except Exception:
+        return []
+    return [f"{str(a.get('reference') or a.get('id') or 'precedente')[:80]}: {motivo}"
+            for a in achados if isinstance(a, dict) and a.get("use_status") == "allowed"
+            for motivo in [_rc.aviso_de_cobertura(a)] if motivo]
+
+
 
 
 
@@ -2620,6 +2632,26 @@ _L42_NOME_JUSTICA = {"estadual": "JUSTIÇA ESTADUAL", "trabalho": "JUSTIÇA DO T
 _L42_CAPA_MAX = 12
 
 
+_L42_EXCECOES_ESTADUAIS = ("falencia", "insolvencia_civil", "acidente_trabalho")
+
+
+
+_L42_EXCECAO_NA_PECA = {
+    "falencia": ("falência", re.compile(
+        r"\bFALENCIAS?\b|\bFALID[OA]S?\b|\bFALIMENTAR(?:ES)?\b|\bRECUPERAC(?:AO|OES)\s+JUDICIA")),
+    "insolvencia_civil": ("insolvência civil", re.compile(
+        r"\bINSOLVENCIAS?\b|\bINSOLVENTES?\b|\bSUPERENDIVIDA")),
+    "acidente_trabalho": ("acidente do trabalho", re.compile(
+        r"\bACIDENTES?\s+(?:(?:DO|DE|NO)\s+(?:TRABALHO|TRAJETO|PERCURSO)|LABORA(?:L|IS))\b"
+        r"|\bACIDENTARI[AO]S?\b|\bDOENCAS?\s+(?:OCUPACIONA|PROFISSIONA|DO\s+TRABALHO)")),
+    "delegada": ("competência delegada previdenciária", re.compile(
+        r"\b(?:COMPETENCIA|JURISDICAO)\s+(?:\w+\s+){0,2}DELEGADA\b|\bDELEGACAO\s+DE\s+COMPETENCIA\b"
+        r"|\b109\s*,?\s*(?:§+|PARAGRAFOS?)\s*(?:3|TERCEIRO)"
+        r"|(?:§|PARAGRAFO)\s*(?:3\S?|TERCEIRO)\s*,?\s*DO\s+ART(?:IGO|\.)?\s*109\b"
+        r"|\bLEI\s+(?:FEDERAL\s+)?(?:N\S*\s+)?5\.?010\b")),
+}
+
+
 def _l42_norm(texto):
     return " ".join(_sem_acento(texto or "").upper().split())
 
@@ -2660,15 +2692,142 @@ def l42_entes_na_capa(paragrafos):
     return out
 
 
+
+
+
+
+_TETO_JSON_ENTRADA = 64 * 1024 * 1024
+_RX_SEQ_TERMINAL = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b.?")
+_CATEGORIAS_DE_CONTROLE = ("Cc", "Cf", "Zl", "Zp")
+
+
+def _exibivel(valor, teto=None):
+    'Texto vindo de arquivo, pronto para entrar em mensagem do linter: sem sequência de'
+
+
+    t = _RX_SEQ_TERMINAL.sub(" ", "" if valor is None else str(valor))
+    t = "".join(" " if unicodedata.category(ch) in _CATEGORIAS_DE_CONTROLE else ch for ch in t)
+    t = " ".join(t.split())
+    return t[:teto] if teto else t
+
+
+def _sem_controle(texto):
+    'Rede na saída em texto: o caractere de controle ou de formato que sobrar numa linha de'
+
+
+    return "".join(
+        " " if ch == "\t" else
+        ((f"\\x{ord(ch):02x}" if ord(ch) < 0x100 else f"\\u{ord(ch):04x}")
+         if unicodedata.category(ch) in _CATEGORIAS_DE_CONTROLE else ch)
+        for ch in str(texto))
+
+
+def _ler_json_de_entrada(caminho, teto=_TETO_JSON_ENTRADA):
+    'O objeto JSON de um arquivo de entrada do linter, ou ValueError com o motivo nomeado:'
+
+
+    import stat as _stat
+    try:
+        st = os.lstat(caminho)
+    except OSError as e:
+        raise ValueError(f"não foi possível abrir o arquivo ({e.strerror or type(e).__name__})")
+    if _stat.S_ISLNK(st.st_mode):
+        raise ValueError("o caminho é um atalho (link simbólico), recusado: aponte o arquivo de "
+                         "verdade")
+    if not _stat.S_ISREG(st.st_mode):
+        raise ValueError("o caminho não é um arquivo regular (é pasta ou dispositivo)")
+    if st.st_size > teto:
+        raise ValueError(f"o arquivo excede o teto de {teto} bytes para dado de entrada")
+    try:
+        with open(caminho, "rb") as f:
+            bruto = f.read(teto + 1)
+    except OSError as e:
+        raise ValueError(f"não foi possível ler o arquivo ({e.strerror or type(e).__name__})")
+    if len(bruto) > teto:
+        raise ValueError(f"o arquivo excede o teto de {teto} bytes para dado de entrada")
+    return json.loads(bruto.decode("utf-8-sig"))
+
+
+def _bases_do_ledger(jnt_path, session_id=None, peca=None):
+    'Pastas em que um caminho DITADO pelo ledger da juntada pode cair: a do próprio ledger, a'
+
+
+    bases = [os.path.dirname(os.path.abspath(jnt_path))]
+    if peca:
+        bases.append(os.path.dirname(os.path.abspath(peca)))
+    raiz = None
+    if _caso_raiz is not None:
+        try:
+            raiz = _caso_raiz.resolver(session_id=session_id)[0]
+        except Exception:
+            raiz = None
+    bases.append(raiz or os.getcwd())
+    return bases
+
+
+def _dentro_de(caminho, bases):
+    """O caminho, resolvidos os atalhos e os «..», cai dentro de alguma das pastas `bases`."""
+    try:
+        real = os.path.normcase(os.path.realpath(caminho))
+    except (OSError, ValueError):
+        return False
+    for base in bases:
+        try:
+            raiz = os.path.normcase(os.path.realpath(base))
+            if os.path.commonpath([real, raiz]) == raiz:
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
 def _l42_ler(caminho):
-    """O COMPETENCIA.json lido e validado, ou levanta ValueError dizendo por quê."""
-    with open(caminho, "rb") as f:
-        dados = json.loads(f.read().decode("utf-8-sig"))
+    'O COMPETENCIA.json lido e validado, ou levanta ValueError dizendo por quê. Confere o'
+
+
+
+    dados = _ler_json_de_entrada(caminho)
     if not isinstance(dados, dict) or dados.get("schema") != "dsr.competencia.v1":
         raise ValueError("não é um resultado dsr.competencia.v1")
-    if dados.get("justica") not in ("federal", "estadual", "trabalho", "eleitoral", "indeterminada"):
-        raise ValueError(f"justiça «{dados.get('justica')}» desconhecida")
+    justica = dados.get("justica")
+    if justica not in ("federal", "estadual", "trabalho", "eleitoral", "indeterminada"):
+        raise ValueError(f"justiça «{_exibivel(justica, 40)}» desconhecida")
+    for campo, tipo, esperado in (("delegada", bool, "verdadeiro ou falso"), ("jef", str, "texto"),
+                                  ("entes_federais", list, "lista"),
+                                  ("a_confirmar", list, "lista")):
+        if not isinstance(dados.get(campo), tipo):
+            raise ValueError(f"campo «{campo}» ausente ou fora do contrato (esperado: {esperado})")
+    if "excecao" not in dados:
+        raise ValueError("campo «excecao» ausente (sem exceção, o verificador grava nulo)")
+    excecao = dados["excecao"]
+    conhecidas = getattr(_competencia, "EXCECOES", None)
+    if excecao is not None and (not isinstance(excecao, str) or not excecao.strip()
+                                or (conhecidas and excecao not in conhecidas)):
+        raise ValueError(f"exceção «{_exibivel(excecao, 60)}» desconhecida do verificador")
+    if any(not isinstance(e, dict) for e in dados["entes_federais"]):
+        raise ValueError("campo «entes_federais» fora do contrato (cada ente é um objeto)")
+    if any(not isinstance(m, str) for m in dados["a_confirmar"]):
+        raise ValueError("campo «a_confirmar» fora do contrato (cada pendência é um texto)")
+    if "partes" in dados and not isinstance(dados["partes"], list):
+        raise ValueError("campo «partes» fora do contrato (esperado: lista)")
+    if justica == "indeterminada" and not any(m.strip() for m in dados["a_confirmar"]):
+        raise ValueError("justiça indeterminada sem nada em «a_confirmar»: o verificador só a "
+                         "grava dizendo o que falta confirmar")
+    if justica == "federal" and not dados["entes_federais"]:
+        raise ValueError("justiça federal sem ente federal em «entes_federais»")
+    if dados["delegada"] and (justica != "estadual" or not dados["entes_federais"]):
+        raise ValueError("competência delegada sem justiça estadual ou sem o ente previdenciário "
+                         "em «entes_federais»")
     return dados
+
+
+def _l42_apontava_federal(caminho):
+    """O arquivo, ainda que fora do contrato, é um objeto JSON que diz `justica: federal`."""
+    try:
+        dados = _ler_json_de_entrada(caminho)
+    except Exception:
+        return False
+    return isinstance(dados, dict) and dados.get("justica") == "federal"
 
 
 def artefatos_do_caso(caminho_docx, nome, session_id=None):
@@ -2710,12 +2869,19 @@ def competencia_do_caso(caminho_docx, session_id=None):
         try:
             lidos[c] = _l42_ler(c)
         except Exception as e:
-            avisos.append(f"L42 COMPETENCIA.json ilegível e ignorado ({c}): {e}")
+
+
+            avisos.append(f"L42 COMPETENCIA.json ilegível e ignorado ({c}): {e}"
+                          + (". O arquivo apontava a Justiça Federal: rode o verificador de novo "
+                             "antes de protocolar" if _l42_apontava_federal(c) else ""))
     chaves = {tuple(str(d.get(k)) for k in _L42_CAMPOS) for d in lidos.values()}
     if len(chaves) > 1:
+        federais = [c for c, d in lidos.items() if d.get("justica") == "federal"]
         avisos.append("L42 os COMPETENCIA.json da pasta do caso e ao lado do .docx divergem ("
                       + " × ".join(lidos) + "): nenhum é usado. Rode o verificador de novo e "
-                      "deixe um só")
+                      "deixe um só"
+                      + (". Um deles (" + " × ".join(federais) + ") apontava a Justiça Federal: "
+                         "confira o juízo antes de protocolar" if federais else ""))
         return None, None, avisos
     if not lidos:
         return None, None, avisos
@@ -2783,13 +2949,189 @@ def _l42_capa_tem_ente(capa, dados):
     return False
 
 
-def l42_achados(primeiro, capa, dados=None, arquivo=None, processos=(), explicito=False):
+
+
+_L42_ROTULOS_GENERICOS = frozenset((
+    "autarquia federal", "empresa pública federal", "fundação pública federal",
+    "agência reguladora federal", "conselho profissional", "universidade federal"))
+
+
+
+
+_L42_NOME_APOS_CATEGORIA = {
+    "universidade federal": re.compile(
+        r"\bUNIVERSIDADE\s+FEDERAL\b([^,;.:()\[\]/–—-]{0,80})", re.I),
+    "agência reguladora federal": re.compile(
+        r"\bAGENCIA\s+NACIONAL\s+D[EOA]S?\b([^,;.:()\[\]/–—-]{0,80})", re.I),
+}
+_L42_PARTICULAS = frozenset(("DE", "DO", "DA", "DOS", "DAS", "E", "EM", "NO", "NA"))
+
+
+def _l42_nomes_apos_categoria(rotulo, texto):
+    'A primeira palavra do nome próprio de cada universidade ou agência nomeada por extenso no'
+
+
+
+
+    out = []
+    for m in _L42_NOME_APOS_CATEGORIA[rotulo].finditer(texto):
+        palavras = [w for w in m.group(1).split() if w.upper() not in _L42_PARTICULAS]
+        primeira = palavras[0] if palavras else ""
+        out.append(primeira.upper() if len(primeira) > 2 and primeira[0].isupper() else "")
+    return out
+
+
+def _l42_outra_da_mesma_categoria(nome, capa):
+    'O nome do arquivo é universidade ou agência por extenso, a capa também traz uma por'
+
+
+
+    def sem_acento(texto):
+        return "".join(c for c in unicodedata.normalize("NFD", str(texto or ""))
+                       if unicodedata.category(c) != "Mn")
+
+    nome_n = sem_acento(nome)
+    capa_n = sem_acento(" ".join(str(c) for c in capa))
+    for rotulo in _L42_NOME_APOS_CATEGORIA:
+        do_arquivo = [n for n in _l42_nomes_apos_categoria(rotulo, nome_n) if n]
+        da_capa = _l42_nomes_apos_categoria(rotulo, capa_n)
+        if not do_arquivo or not da_capa or not all(da_capa):
+            continue
+        if not set(do_arquivo) & set(da_capa):
+            return True
+    return False
+
+
+def _l42_arquivo_registra_ente_da_capa(capa, dados):
+    'Algum ente do arquivo é coerente com a capa. Candidatos: os de `entes_federais` e as'
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    rotulos = set(l42_entes_na_capa(capa))
+    determinados_capa = rotulos - _L42_ROTULOS_GENERICOS
+    entes = dados.get("entes_federais")
+    partes = dados.get("partes")
+    partes = [p for p in (partes if isinstance(partes, list) else [])
+              if isinstance(p, dict) and isinstance(p.get("nome"), str)]
+    em_partes = {_l42_norm(p["nome"]) for p in partes
+                 if p.get("esfera") in ("federal", "a_confirmar")}
+    candidatos = [e.get("nome") if isinstance(e, dict) else None
+                  for e in (entes if isinstance(entes, list) else [])]
+    candidatos += [p["nome"] for p in partes if p.get("esfera") == "a_confirmar"]
+    for nome in candidatos:
+        if not isinstance(nome, str) or len(_l42_norm(nome)) < 3:
+            continue
+        determinados_nome = set(l42_entes_na_capa([nome])) - _L42_ROTULOS_GENERICOS
+        if determinados_capa & determinados_nome:
+            return True
+        if _l42_norm(nome) not in em_partes:
+            continue
+        if not determinados_nome:
+            if not _l42_outra_da_mesma_categoria(nome, capa):
+                return True
+        elif not determinados_capa:
+            return True
+    return False
+
+
+def _l42_excecao_do_arquivo(dados):
+    'A chave de `_L42_EXCECAO_NA_PECA` que o arquivo declara e que mantém a causa na Justiça'
+
+    if dados.get("justica") != "estadual":
+        return None
+    if dados.get("delegada") is True:
+        entes = dados.get("entes_federais")
+        nomes = [e.get("nome") for e in (entes if isinstance(entes, list) else [])
+                 if isinstance(e, dict) and isinstance(e.get("nome"), str)]
+        previdencia = any("INSS" in l42_entes_na_capa([n]) or "SEGURO SOCIAL" in _l42_norm(n)
+                          for n in nomes)
+        return "delegada" if previdencia else None
+    excecao = dados.get("excecao")
+    return excecao if excecao in _L42_EXCECOES_ESTADUAIS else None
+
+
+def l42_achados(primeiro, capa, dados=None, arquivo=None, processos=(), explicito=False,
+                texto=()):
     '[(nível, mensagem)] do L42. `primeiro`: o endereçamento; `capa`: os demais parágrafos'
 
 
 
+
+
+
+
+
+
+
+
+
+    achados = _l42_achados_do_arquivo(primeiro, capa, dados, arquivo, processos, explicito)
+    if dados is None:
+        return achados
+    piso = _l42_achados_do_arquivo(primeiro, capa)
+    if achados:
+
+
+        if piso and dados.get("justica") == "indeterminada":
+            nivel, msg = achados[0]
+            achados = [(nivel, msg + f" A capa nomeia {', '.join(l42_entes_na_capa(capa))} e a "
+                        f"peça se dirige à Justiça Estadual: ente federal em polo leva a causa à "
+                        f"Justiça Federal (CF, art. 109, I), salvo exceção declarada ao "
+                        f"verificador.")] + list(achados[1:])
+        return achados
+    if not piso:
+        return []
+    justica = dados.get("justica")
+    excecao = _l42_excecao_do_arquivo(dados)
+    entes = ", ".join(l42_entes_na_capa(capa))
+    if excecao and _l42_arquivo_registra_ente_da_capa(capa, dados):
+        nome_excecao, na_peca = _L42_EXCECAO_NA_PECA[excecao]
+        if any(na_peca.search(_l42_norm(t)) for t in (primeiro, *capa, *texto)):
+
+
+            return [("AVISO",
+                     f"L42 EXCEÇÃO À JUSTIÇA FEDERAL, SÓ CONFIRA: a capa nomeia {entes}, e a peça vai à "
+                     f"Justiça Estadual pela exceção «{nome_excecao}» do COMPETENCIA.json. A peça "
+                     f"menciona o assunto, mas o lint não lê se é esse o caso.")]
+        return [("AVISO",
+                 f"L42 EXCEÇÃO QUE SÓ O COMPETENCIA.json DECLARA, A CONFIRMAR: a capa nomeia {entes} "
+                 f"e a peça se dirige a «{_exibivel(primeiro, 120)}». O que tiraria a causa da "
+                 f"Justiça Federal (CF, art. 109, I) é a exceção «{nome_excecao}», declarada no "
+                 f"arquivo ({_exibivel(arquivo) if arquivo is not None else arquivo}), que o lint não "
+                 f"tem como autenticar, e a peça não fala dela. Confirme com o advogado: se é o caso, "
+                 f"diga na peça por que a causa é da Justiça Estadual; se não é, rode o verificador "
+                 f"de novo sem a exceção.")]
+    rotulo = _L42_NOME_JUSTICA.get(justica) or _exibivel(justica, 40).upper()
+    return [("AVISO",
+             f"L42 ENTE FEDERAL NA CAPA QUE O COMPETENCIA.json NÃO EXPLICA: a capa nomeia {entes} "
+             f"e a peça se dirige a «{_exibivel(primeiro, 120)}», mas o arquivo "
+             f"({_exibivel(arquivo) if arquivo is not None else arquivo}) aponta a {rotulo} sem "
+             f"registrar esse ente com a exceção que o tira da Justiça Federal (CF, art. 109, I). "
+             f"Confira se o pedido do verificador trouxe todas as partes e a exceção certa, e "
+             f"rode-o de novo para esta peça.")]
+
+
+def _l42_achados_do_arquivo(primeiro, capa, dados=None, arquivo=None, processos=(),
+                            explicito=False):
+    """O que o L42 conclui do arquivo (ou, sem ele, da capa), antes do piso de `l42_achados`."""
     ramo, jef_end = l42_ramo_enderecamento(primeiro)
-    end = " ".join(str(primeiro).split())[:120]
+
+
+    end = _exibivel(primeiro, 120)
+    arquivo = _exibivel(arquivo) if arquivo is not None else arquivo
     t_end = _l42_norm(primeiro)
     if ramo is None:
 
@@ -2816,9 +3158,12 @@ def l42_achados(primeiro, capa, dados=None, arquivo=None, processos=(), explicit
                  f"competência (competencia.py --pedido ... --gravar <pasta da peça>) e, havendo "
                  f"exceção, declare-a lá.")]
     justica = dados.get("justica")
-    nomes = ", ".join(f"{e.get('nome')} ({e.get('base')})"
-                      for e in (dados.get("entes_federais") or []) if isinstance(e, dict))
-    sugerido = dados.get("enderecamento_sugerido") or (
+    _entes_arq = dados.get("entes_federais")
+    _entes_arq = [e for e in (_entes_arq if isinstance(_entes_arq, list) else [])
+                  if isinstance(e, dict)]
+    nomes = ", ".join(f"{_exibivel(e.get('nome'), 120)} ({_exibivel(e.get('base'), 120)})"
+                      for e in _entes_arq)
+    sugerido = _exibivel(dados.get("enderecamento_sugerido"), 200) or (
         "AO JUÍZO FEDERAL DA ___ VARA FEDERAL DA SUBSEÇÃO JUDICIÁRIA DE ___")
     delegada = bool(dados.get("delegada"))
     segmentos = {_l42_segmento(c) for c in processos or ()}
@@ -2881,17 +3226,26 @@ def l42_achados(primeiro, capa, dados=None, arquivo=None, processos=(), explicit
                  f"ente federal em polo (CF, art. 109, I): crime federal (art. 109, IV) e mandado de "
                  f"segurança contra ato de autoridade federal (art. 109, VIII) ficam fora dele. "
                  f"Confira o juízo.")]
-    if justica == "indeterminada" and dados.get("a_confirmar"):
-        pend = dados["a_confirmar"]
+    if justica == "indeterminada":
+
+
+        pend = dados.get("a_confirmar")
         pend = [pend] if isinstance(pend, str) else (pend if isinstance(pend, list) else [])
+        texto_pend = _exibivel(" ".join(m for m in pend if isinstance(m, str)), 400) or (
+            "o arquivo não diz o que falta confirmar.")
         return [("AVISO",
-                 f"L42 COMPETÊNCIA A CONFIRMAR ({arquivo}): "
-                 + " ".join(str(m) for m in pend if isinstance(m, str))[:400]
+                 f"L42 COMPETÊNCIA A CONFIRMAR ({arquivo}): " + texto_pend
                  + " Pergunte ao advogado e rode o verificador de novo.")]
-    if (justica == "estadual" and ramo == "estadual" and not dados.get("excecao") and not delegada):
+    if justica == "estadual" and ramo == "estadual":
 
 
-        partes = [p for p in (dados.get("partes") or []) if isinstance(p, dict)]
+
+
+        _partes_arq = dados.get("partes")
+        partes = [p for p in (_partes_arq if isinstance(_partes_arq, list) else [])
+                  if isinstance(p, dict)]
+        if (dados.get("excecao") or delegada) and _entes_arq:
+            return []
         if not any(p.get("esfera") in ("federal", "a_confirmar") for p in partes):
             entes = l42_entes_na_capa(capa)
             if entes:
@@ -3322,6 +3676,53 @@ def l45_achados(paragrafos, ajuizamento=None, inaugural=False):
     return out
 
 
+def _destino_do_relatorio(destino):
+    'Confere o destino de `--json ARQUIVO`, ou levanta ValueError com o motivo. Arquivo que'
+
+
+
+    import stat as _stat
+    try:
+        st = os.lstat(destino)
+    except FileNotFoundError:
+        return
+    except OSError as e:
+        raise ValueError(f"destino inacessível ({e.strerror or type(e).__name__})")
+    if _stat.S_ISLNK(st.st_mode):
+        raise ValueError("o destino é um atalho (link simbólico); aponte um arquivo de verdade")
+    if not _stat.S_ISREG(st.st_mode):
+        raise ValueError("o destino existe e não é um arquivo regular (é pasta ou dispositivo)")
+    if st.st_size == 0:
+        return
+    try:
+        anterior = _ler_json_de_entrada(destino)
+    except ValueError:
+        anterior = None
+    if not (isinstance(anterior, dict) and anterior.get("formato") == 1 and "veredito" in anterior):
+        raise ValueError("o destino já existe e não é um relatório do linter: ele não é "
+                         "sobrescrito. Escolha outro nome de arquivo")
+
+
+def _gravar_relatorio(destino, corpo):
+    'Grava o relatório num temporário da MESMA pasta e o move para o destino: a troca substitui'
+
+
+    import tempfile
+    _destino_do_relatorio(destino)
+    pasta = os.path.dirname(os.path.abspath(destino))
+    fd, provisorio = tempfile.mkstemp(prefix=".dsr_lint_", suffix=".tmp", dir=pasta)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(corpo)
+        os.replace(provisorio, destino)
+    except BaseException:
+        try:
+            os.remove(provisorio)
+        except OSError:
+            pass
+        raise
+
+
 def main(argv):
     '`--json ARQUIVO` grava, além do relatório de sempre, o relatório estruturado (com a'
 
@@ -3335,6 +3736,13 @@ def main(argv):
     if not destino or (destino.startswith("--") and destino != "-"):
         print("REPROVADO: --json exige o caminho do arquivo de saída (ou - para a saída padrão)")
         return 1
+    if destino != "-":
+
+        try:
+            _destino_do_relatorio(destino)
+        except ValueError as e:
+            print(f"REPROVADO: --json recusado ({_sem_controle(destino)}): {e}")
+            return 1
     import contextlib
     import io
     relatorio, buf = {}, io.StringIO()
@@ -3354,8 +3762,11 @@ def main(argv):
         print(corpo)
     else:
         sys.stdout.write(texto)
-        with open(destino, "w", encoding="utf-8") as fh:
-            fh.write(corpo + "\n")
+        try:
+            _gravar_relatorio(destino, corpo + "\n")
+        except (ValueError, OSError) as e:
+            print(f"REPROVADO: --json não gravado ({_sem_controle(destino)}): {e}")
+            return 1
     return codigo
 
 
@@ -3441,6 +3852,11 @@ def _main(argv, relatorio):
             raw = fh.read(_LIMITE_PARTE_DOCX + 1)
         if len(raw) > _LIMITE_PARTE_DOCX:
             raise ValueError(f"{parte} excede teto descomprimido de {_LIMITE_PARTE_DOCX} bytes")
+
+
+        if raw[:2] in (b"\xff\xfe", b"\xfe\xff") or b"\x00" in raw:
+            raise ValueError(f"{parte} em codificação não UTF-8 (UTF-16/UTF-32 ou byte nulo) "
+                             f"recusada")
         if _RX_XML_PROIBIDO.search(raw):
             raise ValueError(f"{parte} contém DOCTYPE/ENTITY recusado")
         return raw
@@ -3727,7 +4143,7 @@ def _main(argv, relatorio):
     if jnt_path:
         docs_citados = sorted(vistos)
         try:
-            tracker = json.load(open(jnt_path, encoding="utf-8"))
+            tracker = _ler_json_de_entrada(jnt_path)
             if not isinstance(tracker, dict) or tracker.get("schema_version") != JUNTADA_SCHEMA:
                 raise ValueError(f"contrato {JUNTADA_SCHEMA} obrigatório; gere o ledger com a "
                                  "dissero-juntada em vez de converter à mão")
@@ -3996,6 +4412,7 @@ def _main(argv, relatorio):
                 citacoes_de_corpo.append((numeros, aspas, vizinho, txt))
 
     conf_path = None
+    conf_fora = None
     if citacoes_de_prova or citacoes_de_corpo:
         conf_path = conf_arg
         if not conf_path and isinstance(tracker, dict):
@@ -4005,12 +4422,25 @@ def _main(argv, relatorio):
                 if not os.path.isabs(conf_path):
                     vizinho = os.path.join(os.path.dirname(os.path.abspath(jnt_path)), conf_path)
                     conf_path = vizinho if os.path.isfile(vizinho) else conf_path
+
+
+
+                if not _dentro_de(conf_path, _bases_do_ledger(jnt_path, sessao, caminho)):
+                    conf_fora = (
+                        f"L14 o campo `conferencia` do ledger da juntada aponta para fora da "
+                        f"pasta do ledger, da peça e do caso («{_exibivel(declarado, 200)}»): "
+                        f"caminho ditado pelo ledger só vale dentro delas, e o arquivo não foi "
+                        f"aberto. Passe a conferência com `--conferencia CONFERENCIA.json` ou "
+                        f"grave no ledger o caminho dela ao lado dele.")
+                    conf_path = None
     dados_conf = None
+    if not citacoes_de_prova and citacoes_de_corpo and conf_fora:
+        avisos.append(conf_fora + " As transcrições entre aspas no corpo ficaram sem conferência")
     if not citacoes_de_prova and citacoes_de_corpo and conf_path:
 
 
         try:
-            dados_conf = json.load(open(conf_path, encoding="utf-8"))
+            dados_conf = _ler_json_de_entrada(conf_path)
             if (not isinstance(dados_conf, dict)
                     or dados_conf.get("schema_version") != CONFERENCIA_SCHEMA):
                 raise ValueError(f"contrato {CONFERENCIA_SCHEMA} obrigatório")
@@ -4025,7 +4455,9 @@ def _main(argv, relatorio):
                 "L14 conferencia_contract.py indisponível ao lado do linter — a conferência "
                 "literal de prova não pode ser medida, e linter que não mede não aprova")
             conf_path = None
-        if conferencia_contract is not None and not conf_path:
+        if conferencia_contract is not None and not conf_path and conf_fora:
+            erros.append(conf_fora)
+        elif conferencia_contract is not None and not conf_path:
             erros.append(
                 f"L14 a peça transcreve prova documental em {len(citacoes_de_prova)} caixa(s) de "
                 "citação e a conferência de ingestão NÃO está disponível: sem ela não há contra o "
@@ -4034,7 +4466,7 @@ def _main(argv, relatorio):
                 "do ledger da juntada.")
         elif conf_path:
             try:
-                dados_conf = json.load(open(conf_path, encoding="utf-8"))
+                dados_conf = _ler_json_de_entrada(conf_path)
                 if (not isinstance(dados_conf, dict)
                         or dados_conf.get("schema_version") != CONFERENCIA_SCHEMA):
                     raise ValueError(f"contrato {CONFERENCIA_SCHEMA} obrigatório")
@@ -4434,7 +4866,7 @@ def _main(argv, relatorio):
 
     if prec_path:
         try:
-            dados = json.load(open(prec_path, encoding="utf-8"))
+            dados = _ler_json_de_entrada(prec_path)
             if (not isinstance(dados, dict)
                     or dados.get("schema_version") not in ("dsr.achados.v2", "dsr.achados.v3")):
                 raise ValueError("o dataset precisa estar em dsr.achados.v2 ou v3; registro em "
@@ -4447,6 +4879,7 @@ def _main(argv, relatorio):
                     f"sustenta (falta a confirmação assinada da tela de conferência para o texto "
                     f"atual, ou o registro foi alterado). Ele conta como ainda a conferir. "
                     + _QUEM_CONFERE)
+            avisos.extend(_avisos_de_cobertura(achados))
             erros_estrategia, pendencias_estrategia = (
                 estrategia_precedentes.avaliar_linguagem(texto_total, dados))
             erros.extend(f"L25 ESTRATÉGIA: {_com_proximo_passo_l25(item)}"
@@ -5225,7 +5658,8 @@ def _main(argv, relatorio):
                 if not inicio_corpo_achado:
                     _capa = _capa[:_L42_CAPA_MAX]
                 for _nivel, _msg in l42_achados(_end, _capa, _comp_dados, _comp_arquivo,
-                                                processos=_procs, explicito=bool(comp_arg)):
+                                                processos=_procs, explicito=bool(comp_arg),
+                                                texto=[t for t, _em, _p, _rs in textos]):
                     (erros if _nivel == "ERRO" else avisos).append(_msg)
     elif comp_arg:
         avisos.append("L42 não roda com --fragmento (é regra de capa): --competencia ignorado")
@@ -5472,10 +5906,10 @@ def _main(argv, relatorio):
 
 
 
-    print(f"lint_peca — {caminho}" + (" (fragmento)" if fragmento else " (peça final)")
+    print(f"lint_peca — {_sem_controle(caminho)}" + (" (fragmento)" if fragmento else " (peça final)")
           + (f" · grau {grau}" if grau else " · grau não declarado"))
     for a in avisos:
-        print(f"AVISO: {a}")
+        print(f"AVISO: {_sem_controle(a)}")
     cruzados = [n for n, ativo in (("precedentes", bool(prec_path)), ("juntada", bool(jnt_path)),
                                    ("conferência", bool(citacoes_de_prova))) if ativo]
     sufixo_cruz = (" · cruzado contra " + " e ".join(cruzados)) if cruzados else ""
@@ -5498,7 +5932,7 @@ def _main(argv, relatorio):
         })
 
     def _imprime(prefixo, achado_txt):
-        print(f"{prefixo}: {achado_txt}")
+        print(f"{prefixo}: {_sem_controle(achado_txt)}")
         a = classificar_achado(achado_txt)
         if a["natureza"] == "registro":
             print(_linha_de_registro(a))

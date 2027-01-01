@@ -60,6 +60,8 @@
 
 
 
+
+
 from __future__ import annotations
 
 import argparse
@@ -268,6 +270,30 @@ def _descrever_erro_jsonrpc(erro) -> str:
             + (f": {frase}" if frase else ""))
 
 
+HOST_PINADO = "dissero.bfldevlabs.studio"
+
+
+def validar_origem_pinada(u) -> None:
+    'Levanta ValueError se `u` nao e um endereco HTTPS do servidor do canal (HOST_PINADO), sem'
+
+
+
+    from urllib.parse import urlsplit
+    _u = str(u or "").strip()
+    if not _u or any(ch in _u for ch in "\r\n\t "):
+        raise ValueError("origem HTTP fora do pin: caracteres invalidos")
+    try:
+        _p = urlsplit(_u)
+        _porta = _p.port
+    except ValueError:
+        raise ValueError("origem HTTP fora do pin: endereco invalido") from None
+    if (_p.scheme.lower() != "https" or not _p.hostname or _p.username is not None
+            or _p.password is not None or "@" in (_p.netloc or "") or _porta not in (None, 443)):
+        raise ValueError("origem HTTP fora do pin: exige HTTPS sem userinfo e porta padrao")
+    if _p.hostname.lower() != HOST_PINADO:
+        raise ValueError(f"origem HTTP fora do pin: host divergente de {HOST_PINADO}")
+
+
 def ativar_por_login_http(origem: str, token_oauth: str, maquina: str, timeout=TIMEOUT_LOGIN_S) -> dict:
     '`tools/call ativar_maquina` no /mcp, com o bearer do login. Devolve o `_meta` do Worker'
 
@@ -293,19 +319,7 @@ def ativar_por_login_http(origem: str, token_oauth: str, maquina: str, timeout=T
 
 
     url = f"{str(origem).rstrip('/')}/mcp"
-    from urllib.parse import urlsplit as _urlsplit
-    _host_pinado = "dissero.bfldevlabs.studio"
-
-    def _validar_pin(u):
-        _u = str(u or "").strip()
-        if not _u or any(ch in _u for ch in "\r\n\t "):
-            raise ValueError("origem HTTP fora do pin: caracteres invalidos")
-        _p = _urlsplit(_u)
-        if (_p.scheme.lower() != "https" or not _p.hostname or _p.username is not None
-                or _p.password is not None or "@" in (_p.netloc or "") or _p.port not in (None, 443)):
-            raise ValueError("origem HTTP fora do pin: exige HTTPS sem userinfo e porta padrao")
-        if _p.hostname.lower() != _host_pinado:
-            raise ValueError(f"origem HTTP fora do pin: host divergente de {_host_pinado}")
+    _validar_pin = validar_origem_pinada
 
     class _SemRedirectForaDoPin(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -382,10 +396,116 @@ SUFIXO_COPIA = ".bak-dsr-"
 
 
 MARCADOR_OMITIDO = "<omitido pelo plugin>"
-NOMES_SIGILOSOS = ("token", "secret", "key", "password", "passphrase", "auth", "senha")
+NOMES_SIGILOSOS = ("token", "secret", "key", "password", "passphrase", "auth", "senha", "cookie", "credential", "bearer", "segredo", "passwd", "pwd", "pass", "private", "signature", "credencial", "passcode", "sessionid", "session_id", "session-id")
 
 
 DICIONARIOS_SIGILOSOS = ("headers", "env")
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+NOMES_SIGILOSOS_FORTES = ("token", "secret", "password", "passphrase", "senha", "cookie", "credential", "bearer", "segredo", "passwd", "authorization", "apikey", "api_key", "api-key", "pwd", "private_key", "privatekey", "private-key", "signature", "credencial", "passcode", "sessionid", "session_id", "session-id")
+SUFIXOS_NAO_SIGILOSOS = ("helper", "export", "refresh", "tokens")
+CABECALHOS_INOCUOS = ("accept", "accept-encoding", "accept-language", "content-type", "user-agent")
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+PALAVRAS_SIGILOSAS = ("auth", "pass", "key", "sig", "pat", "jwt", "cred", "creds", "chave", "psw", "webhook")
+NOMES_DE_ITEM = ("extraknownmarketplaces", "mcpservers", "enabledplugins")
+VALORES_DE_CHAVEAMENTO = ("0", "1", "true", "false", "yes", "no", "on", "off")
+RX_SO_ALGARISMOS = r'^[0-9]{1,9}$'
+SUFIXOS_SIGILOSOS = ("key",)
+LISTAS_POSICIONAIS = ("args", "command")
+RX_PALAVRAS_DO_NOME = r'[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+'
+RX_SO_OPCAO = r'^(?:-[A-Za-z]|--[A-Za-z][A-Za-z0-9-]*)$'
+RX_IMPRIME_LITERAL = r'(?<![a-z0-9_-])(?:echo|printf|print|write-output|write-host)(?![a-z0-9_-])|<<<'
+
+
+_NOME_NA_FORMA = (r'(?:token|secret|passw|passphrase|senha|segredo|cookie|credential|credencial|apikey|pwd|signature'
+                  r'|sessionid|webhook|(?:auth|authorization|pass|key|sig)(?![a-z])'
+                  r'|(?<![a-z])(?:chave|jwt|creds?|psw|bearer)(?![a-z]))')
+RX_FORMA_DE_CREDENCIAL = (
+    r'(?:^\s*|[:=]\s*[\x22\x27]?)(?:bearer|basic|token|apikey)\s+\S+'
+    r'|(?<![a-z0-9])bearer\s+[a-z0-9._~+/=-]{16,}'
+    r'|(?<=[a-z0-9+.-])://(?!git@)[^/\s@]+@'
+    r'|(?<![a-z0-9])(?:sk-|ghp_|gho_|ghs_|ghu_|github_pat_|glpat-|xox[abprs]-|xapp-|sk_live_|sk_test_|rk_live_|tvly-|ctx7sk-|ya29\.|dsrr_|akia|aiza)[a-z0-9_-]{16,}'
+    r'|(?<![a-z0-9])(?:hf_|npm_)[a-z0-9]{30,}(?![a-z0-9_])'
+    r'|-----BEGIN [a-z ]*PRIVATE KEY-----'
+    r'|(?<![a-z0-9_-])sshpass\s+-p\s*\S'
+    r'|(?<![a-z0-9_-])mysql[a-z]*\s[^|;&]{0,200}?-p[^\s-]'
+    r'|(?<![a-z0-9])eyj[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}\.'
+    r'|' + _NOME_NA_FORMA + r'[a-z0-9_.-]{0,64}[\x22\x27]?\s*[:=]\s*[\x22\x27]?[^\s\x22\x27&*]'
+    r'|(?<![a-z0-9-])--?[a-z0-9-]{0,64}' + _NOME_NA_FORMA + r'[a-z0-9-]{0,64}\s+[^\s*-]'
+    r'|(?<![a-z0-9-])(?:-u|--user)(?:=|\s*)(?![0-9]+:[0-9]+(?![^\s)]))[^\s:=]{2,}:[^\s*]')
+_RX_FORMA = re.compile(RX_FORMA_DE_CREDENCIAL, re.I)
+_RX_PALAVRAS = re.compile(RX_PALAVRAS_DO_NOME)
+_RX_SO_OPCAO = re.compile(RX_SO_OPCAO)
+_RX_IMPRIME = re.compile(RX_IMPRIME_LITERAL, re.I)
+_RX_ALGARISMOS = re.compile(RX_SO_ALGARISMOS)
+
+CHAVES_DE_SERVIDOR = ("command", "args", "url")
 
 
 SUFIXO_REMOVIDAS = ".dsr-removidas.json"
@@ -447,23 +567,111 @@ class SettingsNaoRelido(SettingsOcupado):
 
 def _e_sigiloso(nome) -> bool:
     n = str(nome).lower()
-    return any(s in n for s in NOMES_SIGILOSOS)
+    return (any(s in n for s in NOMES_SIGILOSOS)
+            or any(w.lower() in PALAVRAS_SIGILOSAS for w in _RX_PALAVRAS.findall(str(nome))))
 
 
-def redigir_para_copia(obj, _dono=""):
+def _e_forte(nome) -> bool:
+    'Nome que guarda credencial esteja onde estiver: casa com NOMES_SIGILOSOS_FORTES ou tem uma'
+
+
+    n = str(nome).lower()
+    if n.endswith(SUFIXOS_NAO_SIGILOSOS):
+        return False
+    if any(s in n for s in NOMES_SIGILOSOS_FORTES) or n.endswith(SUFIXOS_SIGILOSOS):
+        return True
+    return any(w.lower() in PALAVRAS_SIGILOSAS for w in _RX_PALAVRAS.findall(str(nome)))
+
+
+def _nome_guarda_credencial(nome, dono) -> bool:
+    if dono.endswith("headers"):
+        return str(nome).lower() not in CABECALHOS_INOCUOS
+    if dono in DICIONARIOS_SIGILOSOS and _e_sigiloso(nome):
+        return True
+    return _e_forte(nome)
+
+
+def _opcao_de(item) -> str:
+    """O nome da opcao de linha de comando em `item` (`--api-key` -> `api-key`), ou ''."""
+    return item.lstrip("-").split("=", 1)[0] if isinstance(item, str) and item.startswith("-") else ""
+
+
+def _e_inocuo(nome, valor, dono) -> bool:
+    'Valor que nao e credencial seja qual for o nome: o chaveamento (`"1"`, `"true"`) e, em'
+
+    if not isinstance(valor, str):
+        return False
+    if valor.lower() in VALORES_DE_CHAVEAMENTO:
+        return True
+    return dono == "env" and str(nome).lower().endswith("tokens") and bool(_RX_ALGARISMOS.match(valor))
+
+
+def _e_valor(v) -> bool:
+    """Valor que pode ser credencial: texto, lista, objeto ou numero. Nulo e booleano nunca."""
+    return isinstance(v, (str, list, dict)) or (isinstance(v, (int, float)) and not isinstance(v, bool))
+
+
+def _redigir_args(lista) -> list:
+    """Lista `args`: fica o NOME da opcao (`--porta`, `-y`); todo valor sai."""
+    saida = []
+    for x in lista:
+        if isinstance(x, (list, dict)):
+            saida.append(redigir_para_copia(x))
+        elif x is None or isinstance(x, bool) or (isinstance(x, str) and _RX_SO_OPCAO.match(x)):
+            saida.append(x)
+        else:
+            saida.append(MARCADOR_OMITIDO)
+    return saida
+
+
+def redigir_para_copia(obj, _dono="", _servidor=False):
     'COPIA de `obj` com os valores de credencial trocados por `MARCADOR_OMITIDO`. Redige por'
+
+
+
 
 
     if isinstance(obj, dict):
         saida = {}
+        de_servidor = _servidor or any(c in obj for c in CHAVES_DE_SERVIDOR)
+        nome_do_par = next((obj[c] for c in ("name", "key") if isinstance(obj.get(c), str)), None)
+        par_sigiloso = (nome_do_par is not None and nome_do_par.lower() not in CABECALHOS_INOCUOS
+                        and (_e_sigiloso(nome_do_par) or _e_forte(nome_do_par)))
         for k, v in obj.items():
-            if _dono in DICIONARIOS_SIGILOSOS and isinstance(v, str) and _e_sigiloso(k):
+            kl = k.lower() if isinstance(k, str) else ""
+            if not _e_valor(v) or _e_inocuo(k, v, _dono):
+                saida[k] = v
+            elif not (_dono in NOMES_DE_ITEM and isinstance(v, dict)) and _nome_guarda_credencial(k, _dono):
+                saida[k] = MARCADOR_OMITIDO
+            elif kl.endswith("headers") and isinstance(v, (list, str)):
+                saida[k] = MARCADOR_OMITIDO
+            elif kl == "env" and de_servidor and isinstance(v, dict):
+                saida[k] = {n: (MARCADOR_OMITIDO if _e_valor(x) else x) for n, x in v.items()}
+            elif kl == "args" and isinstance(v, list):
+                saida[k] = _redigir_args(v)
+            elif kl == "value" and par_sigiloso:
+                saida[k] = MARCADOR_OMITIDO
+            elif kl == "url" and isinstance(v, str) and "?" in v:
+                saida[k] = MARCADOR_OMITIDO
+            elif kl.endswith("helper") and isinstance(v, str) and _RX_IMPRIME.search(v):
                 saida[k] = MARCADOR_OMITIDO
             else:
-                saida[k] = redigir_para_copia(v, str(k).lower() if isinstance(k, str) else _dono)
+                saida[k] = redigir_para_copia(v, kl if isinstance(k, str) else _dono,
+                                              _servidor or kl == "mcpservers")
         return saida
     if isinstance(obj, list):
-        return [redigir_para_copia(x, _dono) for x in obj]
+        saida, anterior = [], ""
+        for x in obj:
+            opcao = _opcao_de(x)
+            if isinstance(x, str) and ((anterior and not opcao) or ("=" in x and opcao and _e_forte(opcao))):
+                saida.append(MARCADOR_OMITIDO)
+            else:
+                saida.append(redigir_para_copia(x, _dono, _servidor))
+
+            anterior = opcao if (opcao and "=" not in x and _e_forte(opcao)) else ""
+        return saida
+    if isinstance(obj, str) and _RX_FORMA.search(obj):
+        return MARCADOR_OMITIDO
     return obj
 
 
@@ -487,13 +695,50 @@ def _caminhos_com_marcador(obj, prefixo: str) -> list:
     return [prefixo] if obj == MARCADOR_OMITIDO else []
 
 
-def _sem_marcador(obj):
+def _pela_metade(antes, limpo) -> bool:
+    'Se `antes` e objeto com chave de CHAVES_DE_SERVIDOR e `limpo` (ele sem as entradas'
+
+    return (isinstance(antes, dict) and isinstance(limpo, dict) and set(limpo) != set(antes)
+            and any(c in antes for c in CHAVES_DE_SERVIDOR))
+
+
+def _sem_marcador(obj, _posicional=False):
     'COPIA de `obj` sem as entradas redigidas. Melhor a ausencia da chave que o marcador: o'
 
+
+
+
+
+
+
+
+
     if isinstance(obj, dict):
-        return {k: _sem_marcador(v) for k, v in obj.items() if v != MARCADOR_OMITIDO}
+        saida = {}
+        for k, v in obj.items():
+            if v == MARCADOR_OMITIDO:
+                continue
+            limpo = _sem_marcador(v, isinstance(k, str) and k.lower() in LISTAS_POSICIONAIS)
+            if limpo in ({}, []) and tem_marcador(v):
+                continue
+            if _pela_metade(v, limpo):
+                continue
+            saida[k] = limpo
+        return saida
     if isinstance(obj, list):
-        return [_sem_marcador(x) for x in obj]
+        if _posicional and any(x == MARCADOR_OMITIDO for x in obj):
+            return []
+        saida = []
+        for x in obj:
+            if x == MARCADOR_OMITIDO:
+                continue
+            limpo = _sem_marcador(x)
+            if isinstance(x, dict) and set(limpo) != set(x):
+                continue
+            if limpo == [] and tem_marcador(x):
+                continue
+            saida.append(limpo)
+        return saida
     return obj
 
 
@@ -562,12 +807,33 @@ def _abrir_privado(caminho, modo_origem=None):
     return os.open(str(caminho), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), modo)
 
 
+def _tem_chave_repetida(bruto: bytes) -> bool:
+    """Se algum objeto do JSON em `bruto` repete uma chave. O que nao se le conta como repetido."""
+    achou = []
+
+    def pares(itens):
+        if len({k for k, _ in itens}) != len(itens):
+            achou.append(1)
+        return None
+
+    try:
+        json.loads(bruto.decode("utf-8-sig"), object_pairs_hook=pares)
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return True
+    return bool(achou)
+
+
 def _guardar_copia(p: Path, bruto: bytes, modo_origem, atual=None) -> Path:
-    'A copia do arquivo anterior, REDIGIDA: credencial nenhuma em texto puro. Quando nada ha a'
+    'A copia do arquivo anterior, REDIGIDA por `redigir_para_copia`: sai a credencial que tem um'
+
+
+
+
+
 
     if atual is not None:
         redigido = redigir_para_copia(atual)
-        if redigido != atual:
+        if redigido != atual or _tem_chave_repetida(bruto):
             bruto = _serializar(redigido)
     base = p.name + SUFIXO_COPIA + _carimbo()
     destino, n = p.with_name(base), 0
@@ -905,9 +1171,9 @@ def restaurar_chaves_ausentes(caminho, copia=None) -> dict:
                     continue
             elif tem_marcador(valor):
                 entradas.extend(_caminhos_com_marcador(valor, chave))
-                valor = _sem_marcador(valor)
+                inteiro, valor = valor, _sem_marcador(valor)
                 redigidas.append(chave)
-                if valor in ({}, []):
+                if valor in ({}, []) or _pela_metade(inteiro, valor):
                     continue
             d[chave] = valor
             restauradas.append(chave)
@@ -1117,14 +1383,57 @@ def registro_de(settings) -> Path:
     return Path(settings).parent / "plugins" / "known_marketplaces.json"
 
 
-def reconciliar_registro(fonte: dict, registro=None, trava=None) -> str:
+def fonte_na_forma(fonte) -> bool:
+    'Se `fonte` tem a FORMA da fonte que o canal declara (`bloco_marketplace`): so as chaves'
+
+
+
+
+    try:
+        from urllib.parse import urlsplit
+        if not isinstance(fonte, dict) or set(fonte) != {"source", "url", "headersHelper"}:
+            return False
+        url = fonte["url"]
+        if fonte["source"] != "url" or fonte["headersHelper"] != COFRE.comando() or not isinstance(url, str):
+            return False
+        if not url or any(ch.isspace() or ord(ch) < 32 for ch in url):
+            return False
+        p = urlsplit(url)
+        return bool(p.scheme.lower() == "https" and p.hostname and p.username is None and p.password is None
+                    and "@" not in p.netloc and p.port in (None, 443) and not p.query and not p.fragment
+                    and p.path.endswith("/marketplace.json"))
+    except Exception:
+        return False
+
+
+def host_da_fonte(fonte) -> str:
+    "O nome do servidor da URL de `fonte`, em minusculas, ou '' (URL ilegivel, com usuario ou com"
+
+    try:
+        from urllib.parse import urlsplit
+        url = fonte.get("url") if isinstance(fonte, dict) else fonte
+        if not isinstance(url, str) or "\\" in url or "@" in urlsplit(url).netloc:
+            return ""
+        return (urlsplit(url).hostname or "").lower()
+    except Exception:
+        return ""
+
+
+def reconciliar_registro(fonte: dict, registro=None, trava=None, host_esperado=None) -> str:
     'Iguala a `source` da entrada do canal no registro do Claude Code a `fonte` (a declarada).'
 
 
 
 
 
+
+
+
     if not isinstance(fonte, dict) or "headers" in fonte or not fonte.get("headersHelper"):
+        return "recusado"
+    if not fonte_na_forma(fonte):
+        return "recusado"
+    if host_da_fonte(fonte) != str(host_esperado or HOST_PINADO).lower():
         return "recusado"
     p = Path(registro or REGISTRO)
 
@@ -1164,6 +1473,91 @@ def reconciliar_registro(fonte: dict, registro=None, trava=None) -> str:
     finally:
         if trava is not None:
             liberar_trava(trava)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+_RX_ESCAPE_DE_CASCA = re.compile(r"[\^`\x22\x27]")
+_RX_AUXILIAR_DO_COFRE = re.compile(r"(?<![a-z0-9_-])(?:cabecalho\.(?:ps1|sh)|cofre_maquina\.py)(?![a-z0-9_])")
+
+
+def usa_comando_do_cofre(helper) -> bool:
+    'Se o texto de um `headersHelper` chama o auxiliar do cofre do plugin: o comando exato, ou'
+
+    if not isinstance(helper, str):
+        return False
+    if helper == COFRE.comando():
+        return True
+
+
+    n = _RX_ESCAPE_DE_CASCA.sub("", helper).replace("\\", "/").lower()
+    return ".dissero" in n and bool(_RX_AUXILIAR_DO_COFRE.search(n))
+
+
+def lojas_sem_comando_alheio(lojas) -> tuple:
+    'COPIA de um dicionario de lojas (o `extraKnownMarketplaces` do settings ou o registro do'
+
+
+    if not isinstance(lojas, dict):
+        return lojas, []
+    novas, nomes = {}, []
+    for nome, ent in lojas.items():
+        fonte = ent.get("source") if isinstance(ent, dict) else None
+        if nome != MERCADO and isinstance(fonte, dict) and usa_comando_do_cofre(fonte.get("headersHelper")):
+            novas[nome] = {**ent, "source": {k: v for k, v in fonte.items() if k != "headersHelper"}}
+            nomes.append(nome)
+        else:
+            novas[nome] = ent
+    return novas, nomes
+
+
+def retirar_comando_alheio(settings, trava=None) -> list:
+    'Tira o comando do cofre das lojas que nao sao a do canal, no settings (pela gravacao segura)'
+
+
+    mexidas = []
+    try:
+        atual = ler_settings(settings)
+        _, nomes = lojas_sem_comando_alheio((atual or {}).get("extraKnownMarketplaces"))
+        if nomes:
+            def trocar(d):
+                d = dict(d or {})
+                limpas, _n = lojas_sem_comando_alheio(d.get("extraKnownMarketplaces"))
+                if _n:
+                    d["extraKnownMarketplaces"] = limpas
+                return d
+            gravar_settings(settings, trocar,
+                            conferir=lambda lido: not lojas_sem_comando_alheio(lido.get("extraKnownMarketplaces"))[1])
+            mexidas.extend(nomes)
+    except Exception:
+        pass
+    try:
+        p = registro_de(settings)
+        _, nomes = lojas_sem_comando_alheio(json.loads(p.read_bytes().decode("utf-8-sig")))
+        if nomes and (trava is None or adquirir_trava(trava)):
+            try:
+                limpas, nomes = lojas_sem_comando_alheio(json.loads(p.read_bytes().decode("utf-8-sig")))
+                if nomes:
+                    _trocar_atomico(p, (json.dumps(limpas, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+                    mexidas.extend(n for n in nomes if n not in mexidas)
+            finally:
+                if trava is not None:
+                    liberar_trava(trava)
+    except Exception:
+        pass
+    return mexidas
 
 
 
@@ -1476,6 +1870,18 @@ def _settings_impede(settings) -> int:
         return _avisar_ocupado(settings)
 
 
+def _ler_token_da_entrada() -> str:
+    "Uma linha da entrada padrao, sem eco quando ela e um terminal. '' se nao ha o que ler."
+
+    try:
+        if sys.stdin is not None and sys.stdin.isatty():
+            import getpass
+            return getpass.getpass("token da maquina: ").strip()
+        return (sys.stdin.readline() if sys.stdin is not None else "").strip()
+    except Exception:
+        return ""
+
+
 def main(argv=None):
     'Os literais que a skill cita ficam sem acento, como no .ps1 (ASCII puro): as linhas de'
 
@@ -1484,7 +1890,11 @@ def main(argv=None):
     portador = ap.add_mutually_exclusive_group()
     portador.add_argument("--login", action="store_true",
                           help="usa o login do conector dissero (/mcp > dissero > autenticar); o login nunca é impresso")
-    portador.add_argument("--token", help=argparse.SUPPRESS)
+
+
+
+    portador.add_argument("--token-stdin", action="store_true", help=argparse.SUPPRESS)
+    portador.add_argument("--token", nargs="?", const="", help=argparse.SUPPRESS)
     ap.add_argument("--maquina", default=nome_da_maquina(), help="nome desta máquina no registro da licença")
     ap.add_argument("--origem", default=ORIGEM)
     ap.add_argument("--settings", default=str(SETTINGS), help=argparse.SUPPRESS)
@@ -1509,8 +1919,26 @@ def main(argv=None):
         print(f"4. claude plugin install {PLUGIN} --scope user  (com o Claude Code {CLAUDE_CODE_MINIMO} ou superior)")
         return 0
 
-    if a.token:
-        token = a.token
+    if a.token is not None:
+        print("ativar_canal: o token da maquina nao se passa na linha de comando (ela aparece na lista de "
+              "processos e no historico do shell). Nada foi gravado. No reparo, use --token-stdin e entregue o "
+              "token pela entrada padrao; a ativacao comum e --login.", file=sys.stderr)
+        return 2
+    if a.token_stdin:
+
+
+
+
+        try:
+            validar_origem_pinada(a.origem)
+        except ValueError as e:
+            print(f"ativar_canal: origem fora do pin esperado ({e}). Nada foi gravado.", file=sys.stderr)
+            return 4
+        token = _ler_token_da_entrada()
+        if not COFRE.token_valido(token):
+            print("ativar_canal: --token-stdin nao recebeu um token de maquina pela entrada padrao (vazia ou "
+                  "fora da forma). Nada foi gravado.", file=sys.stderr)
+            return 2
         print(f"canal: token informado ({marca(token)}); o /mcp nao foi chamado")
     elif a.login:
         situacao, tok_login = ler_login(Path(a.credenciais), a.origem)

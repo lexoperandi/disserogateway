@@ -65,6 +65,16 @@ FIM_BYTES = 4 * 1024 * 1024
 RE_ID = re.compile(r"[A-Za-z0-9_-]{6,128}")
 
 
+def _transcricao_valida(caminho):
+    'Arquivo comum local com sufixo .jsonl: o mesmo validador do escopo da sessão (Aikido 1566013159).'
+
+    try:
+        from escopo_sessao import transcricao_valida
+        return transcricao_valida(caminho)
+    except Exception:
+        return False
+
+
 def _guardar(cracha, sessao):
     import telemetria_gate
     telemetria_gate.guardar_cracha(cracha, sessao)
@@ -77,6 +87,8 @@ def cracha_da_transcricao(caminho, tool_use_id):
 
     try:
         if not RE_ID.fullmatch(str(tool_use_id or "")):
+            return None
+        if not _transcricao_valida(caminho):
             return None
         with open(caminho, "rb") as fh:
             fh.seek(0, os.SEEK_END)
@@ -168,7 +180,7 @@ def main(iniciar=subprocess.Popen):
             _diagnostico("tool_response", 0)
             return 0
         caminho, tid = evento.get("transcript_path"), evento.get("tool_use_id")
-        if caminho and tid and RE_ID.fullmatch(str(tid)) and str(caminho).endswith(".jsonl"):
+        if caminho and tid and RE_ID.fullmatch(str(tid)) and _transcricao_valida(caminho):
             _disparar_filho(iniciar, caminho, tid, sessao)
     except Exception:
         pass
