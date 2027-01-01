@@ -169,7 +169,15 @@ def _tem_marca_de_caso(d, repositorio_abaixo=False):
         return bool(achadas)
     if any(os.path.exists(os.path.join(d, m)) for m in _OUTROS_DO_CASO) or not _so_respostas_nao(os.path.join(d, _RESPOSTAS)):
         return True
-    return not (_repositorio_de_programa(d) or repositorio_abaixo and _reune_projetos(d))
+    if _repositorio_de_programa(d) or repositorio_abaixo and _reune_projetos(d):
+        return False
+
+
+    try:
+        os.scandir(d).close()
+    except OSError:
+        return True
+    return tem_sinal(d)
 
 
 def _pasta_de_caso(caminho, nomeada=False):

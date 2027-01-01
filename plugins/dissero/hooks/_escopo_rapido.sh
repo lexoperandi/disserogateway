@@ -22,6 +22,44 @@ _dsr_rede_valida() {  # $1: caminho que começa por //; servidor de nome válido
   s="${s%%/*}"
   case "$s" in ''|*[!a-zA-Z0-9._@~\$-]*) return 1 ;; esac
 }
+# Marca de caso na pasta $1 (sem barra no fim). As respostas da pseudonimização só com «não», sem outro sinal, não fazem de
+# qualquer pasta um caso (31/12/2026): a mesma régua de escopo_sessao._tem_marca_de_caso. Só vale o arquivo na forma exata em que o
+# registro o grava; cortado, com BOM, com entrada sem resposta ou com qualquer outra coisa, marca, e o Python julga.
+_dsr_marca() {
+  local d="$1" m t="" a nc="" r=1 e='[[:space:]]*' k q='"[^"]*"'
+  for m in CASO_ID.json PECA_STATE.json SQUAD_STATE.json; do [ -e "$d/$m" ] && return 0; done
+  m="$d/ANONIMIZACAO_DOCUMENTOS.json"
+  [ -e "$m" ] || return 1
+  case "${_NAO_MARCA:-}" in *"|$d|"*) return 1 ;; esac      # um comando com muitos caminhos lia o mesmo arquivo a cada um
+  if [ -e "$d/ANONIMIZACAO_CASO.json" ] || [ -e "$d/banca_estado.json" ]; then return 0; fi
+  for a in "$d"/ANONIMIZACAO_DOCUMENTOS.jso?; do [ -e "$a" ] || return 0; done      # pasta que não se deixa listar
+  _LIDAS=$((${_LIDAS:-0}+1)); [ "$_LIDAS" -gt 40 ] && return 0
+  if [ ! -f "$m" ] || [ ! -r "$m" ]; then return 0; fi
+  # «read» só dá certo aqui se achou um byte nulo ou chegou ao teto: nos dois casos não é o arquivo do registro.
+  if IFS= read -r -d '' -n 8001 t 2>/dev/null < "$m"; then return 0; fi
+  case "$t" in *'\\'*) return 0 ;; esac
+  k="^$e[{]$e\"documentos\"$e:$e[{]"
+  [[ "$t" =~ $k ]] || return 0
+  t="${t:${#BASH_REMATCH[0]}}"
+  k="^$e$q$e:$e[{]$e\"resposta\"$e:$e\"nao\"(($e,$e$q$e:$e$q)*)$e[}]$e(,?)"
+  while :; do
+    [[ "$t" =~ $k ]] || return 0
+    t="${t:${#BASH_REMATCH[0]}}"; a="${BASH_REMATCH[3]}"
+    case "${BASH_REMATCH[1]}" in *'"resposta"'*) return 0 ;; esac
+    [ -n "$a" ] || break
+  done
+  k="^$e[}]$e[}]$e\$"
+  [[ "$t" =~ $k ]] || return 0
+  # O nome da pasta. Letra fora do ASCII (acento decomposto, largura cheia) e 20 algarismos (número CNJ em qualquer grafia): o Python julga.
+  a="${d//[!0-9]/}"
+  if [ "${#a}" -ge 20 ] || _dsr_rx "$d" '[^ -~]'; then return 0; fi
+  shopt -q nocasematch && nc=1
+  shopt -s nocasematch
+  _dsr_sinal "$d" && r=0
+  [ -n "$nc" ] || shopt -u nocasematch
+  [ "$r" = 0 ] || _NAO_MARCA="${_NAO_MARCA:-|}$d|"
+  return $r
+}
 _dsr_pasta_de_caso() {  # $1: pasta; sobe até 8 níveis
   local d="$1" n m r
   # Pasta de rede: um teste só no compartilhamento. Servidor fora do ar custava 22 s, além do prazo do hook.
@@ -34,9 +72,7 @@ _dsr_pasta_de_caso() {  # $1: pasta; sobe até 8 níveis
   esac
   for n in 1 2 3 4 5 6 7 8; do
     [ -n "$d" ] || return 1
-    for m in CASO_ID.json PECA_STATE.json SQUAD_STATE.json ANONIMIZACAO_DOCUMENTOS.json; do
-      [ -e "$d/$m" ] && return 0
-    done
+    _dsr_marca "$d" && return 0
     [ "$d" = "${r:-}" ] && return 1
     case "$d" in */*) d="${d%/*}" ;; *) return 1 ;; esac
   done
@@ -334,13 +370,13 @@ _dsr_comando_em_caso() {  # preenche _REDE_CITADA=1 quando o comando cita pasta 
     # Filhas e netas, com teto de 200 pastas ao todo: a partir da pasta pessoal, a busca não pode pesar.
     for e in "$w"/*/; do
       n=$((n+1)); [ "$n" -gt 200 ] && break
-      for m in CASO_ID.json PECA_STATE.json SQUAD_STATE.json ANONIMIZACAO_DOCUMENTOS.json; do [ -e "$e$m" ] && return 0; done
+      _dsr_marca "${e%/}" && return 0
     done
     for e in "$w"/*/; do
       [ "$n" -gt 200 ] && break
       for w in "$e"*/; do
         n=$((n+1)); [ "$n" -gt 200 ] && break
-        for m in CASO_ID.json PECA_STATE.json SQUAD_STATE.json ANONIMIZACAO_DOCUMENTOS.json; do [ -e "$w$m" ] && return 0; done
+        _dsr_marca "${w%/}" && return 0
       done
     done ;;
   esac
